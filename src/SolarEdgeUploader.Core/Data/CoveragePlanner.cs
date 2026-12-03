@@ -86,12 +86,16 @@ public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, 
                 // block was already fetched complete, needs nothing more; don't spend a credit on it again.
                 if (w.End <= nowUtc && coveredUntilUtc is { } c && TelemetryParser.CeilToQuarterHour(want.End) <= c) continue;
 
-                // Extend to the end of the last 15-minute block (if it's over) so that block is fetched complete.
-                var ceil = TelemetryParser.CeilToQuarterHour(want.End);
+                // Start on a block boundary (SolarEdge only returns blocks that start inside the range), and extend to
+                // the end of the last block if it's over, so the first and last blocks are fetched complete.
+                var wantStart = QuarterHour.Floor(want.Start);
+                var ceil = QuarterHour.Ceil(want.End);
                 var wantEnd = ceil <= nowUtc ? ceil : want.End;
-                for (var start = want.Start; start < wantEnd; start += MaxRequestSpan)
+                for (var start = wantStart; start < wantEnd; start += MaxRequestSpan)
                 {
                     var end = start + MaxRequestSpan < wantEnd ? start + MaxRequestSpan : wantEnd;
+                    // A range that can't hold one complete block returns nothing usable: don't spend a credit on it.
+                    if (end - start < QuarterHour.Length) continue;
                     result.Add(new TimeWindow(start, end));
                 }
             }

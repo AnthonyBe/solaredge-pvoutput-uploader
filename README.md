@@ -1,98 +1,711 @@
-# solaredge-pvoutput-uploader
+# SolarEdge → PVOutput Uploader
 
-A Windows service that reads your SolarEdge inverter through the **SolarEdge ONE Monitoring API (v2)** and uploads live
-generation to [PVOutput.org](https://pvoutput.org). It replaces PVOutput's built-in SolarEdge Auto Uploader, which
-stopped working when SolarEdge switched off the v1 API (and its site API keys) in November 2026.
+A small Windows program that runs in the background on a PC at home. It collects your solar production from your
+SolarEdge inverter and uploads it to [PVOutput.org](https://pvoutput.org).
 
-It ships as one self-contained `SolarEdgeUploader.exe`, so there's no .NET runtime to install.
+It replaces PVOutput's built-in **SolarEdge Auto Uploader**. That stopped working in November 2026, when SolarEdge
+switched off its old (v1) Monitoring API and the "API key" that went with it. This program uses SolarEdge's new
+**SolarEdge ONE Monitoring API (v2)** instead.
 
-- **Built for the Free tier.** SolarEdge's Free plan gives 2,000 credits a month (one per call) and 10 calls a minute.
-  The service spreads the month's credits over the daylight hours left in the billing cycle. In a Sydney summer that's
-  a poll about every 16–17 minutes, and every 15 minutes in winter. It doesn't call SolarEdge at night.
-- **One credit per poll.** Each poll fetches all the 15-minute data since the last one in a single
-  `inverters/telemetry` call (up to 12 hours), so a slower poll doesn't lose detail. Gaps from downtime are filled
-  automatically, back as far as PVOutput accepts (14 days, or 90 with a donation).
-- **Lines up with 5-minute systems.** SolarEdge only gives 15-minute data. Each 15-minute block is written into its
-  three 5-minute slots, with the daily energy total interpolated, so it sits cleanly next to other 5-minute uploaders.
-  The old auto uploader's warning about dropping your status interval to 15 minutes no longer applies.
-- **Plays well with other uploaders.** By default only generation (v1 energy, v2 power) is sent, so consumption,
-  voltage, temperature and v7–v12 from another source (for example a Tesla Powerwall service) are left alone.
-- **Paid tiers supported.** Set `Budget.Tier` and the service uses the extra credits: polling every 15 minutes around
-  the clock, optional consumption from the site's meters, faster catch-up.
+It's a single `SolarEdgeUploader.exe`, so there's nothing else to install (no .NET, no Java).
 
-## What you need
+---
 
-1. **The site owner's mySolarEdge login.** Only the owner can approve API access. If your installer still owns the
-   site, ask them to make you the owner.
-2. **A SolarEdge developer account and a Site Access app** (free):
-   1. Sign in at [developer.solaredge.com](https://developer.solaredge.com) with your mySolarEdge login and fill in the
-      developer profile. The Free tier is set up automatically.
-   2. **Create Application** → Service: *Monitoring API* → Access type: **Site Access**.
-   3. Origin URL `http://localhost:8765`, Redirect URI **`http://localhost:8765/callback`**, scopes **SITE_DATA** and
-      **DEVICE_DATA**.
-   4. Copy the **Client ID** and **Client Secret** (the secret is only shown once).
-3. **PVOutput API access:** PVOutput → Settings → API Access *Enabled* → note your **API key** and **System Id**.
-4. In PVOutput's System Editor, set the old SolarEdge Automatic Upload device to *None*.
+## Contents
 
-## Install
+- [How it works, and why it works that way](#how-it-works-and-why-it-works-that-way)
+- [Before you start: what you need](#before-you-start-what-you-need)
+- [Install, step by step](#install-step-by-step)
+- [Updating to a new version](#updating-to-a-new-version)
+- [Uninstalling](#uninstalling)
+- [Troubleshooting](#troubleshooting)
+- [Reference](#reference): settings, credit maths, commands, logs, moving the data folder, building
 
-1. Download `SolarEdgeUploader-<version>-win-x64.zip` from [Releases](../../releases) and unzip it, e.g. to
-   `C:\Program Files\SolarEdgeUploader`.
-2. Copy `uploader.sample.json` to `uploader.json` and fill in your values (see [Configuration](#configuration)).
-3. In an **elevated** PowerShell (Windows PowerShell 5.1 or PowerShell 7) in that folder:
+---
+
+## How it works, and why it works that way
+
+### SolarEdge now limits how often you can ask for your data
+
+SolarEdge's new API counts every request. Each one costs one **credit**, and the **Free** plan gives you
+**2,000 credits a month**. That's about 65 a day. If you run out, SolarEdge blocks your requests until next month.
+
+The old auto uploader asked SolarEdge for data every few minutes, around the clock. Doing that on the new API would
+use up a whole month's credits in about a week. So this program is careful about when and how often it asks.
+
+### It gets more data per credit
+
+SolarEdge stores your production in **15-minute blocks**. One request can return **up to 12 hours** of those
+blocks, so asking less often doesn't lose any detail. Each time the program asks, it fetches every block since the
+last time, for one credit.
+
+### It only asks when there's something to fetch
+
+- **Not at night.** The program works out sunrise and sunset itself from your latitude and longitude, without using
+  any credits. Overnight it doesn't contact SolarEdge at all.
+- **Not before the inverter wakes up.** It starts polling 15–30 minutes after sunrise, once the first 15-minute block
+  of the day is complete. That first poll fetches everything from just before dawn, so nothing is missed.
+- **Not after sunset, except once.** There's one final poll after sunset to collect the last block of the day.
+
+### It spreads the month's credits evenly
+
+Before every poll, the program works out how many credits are left this month and how many hours of daylight are
+left. It then picks the poll interval that makes the credits last to the end of the month:
+
+- in a Sydney summer (long days), about every **15–16 minutes**
+- in winter (short days), every **15 minutes**, the shortest interval SolarEdge's 15-minute data allows
+
+It recalculates every time, so a catch-up after the PC was off just makes polls slightly less frequent for the rest
+of the month.
+
+### It keeps a safety margin
+
+By default it only plans to use **85%** of your allowance (1,700 of 2,000). The rest is room for you to run the
+`test` command or use the API yourself.
+
+SolarEdge doesn't report how many credits you've used, so the program keeps its own count. If SolarEdge ever says
+the limit has been reached, the program stops asking until the new month starts.
+
+### Why the data looks the way it does on PVOutput
+
+- **Slightly behind real time.** Data arrives in chunks every 15–16 minutes, so the latest point on PVOutput is
+  usually 15–30 minutes old. That's the trade-off for staying within the Free plan.
+- **5-minute points from 15-minute data.** SolarEdge only provides 15-minute blocks, but most PVOutput systems use a
+  5-minute status interval. Each block is written into its three 5-minute slots: the power is the block's average,
+  and the day's energy total climbs smoothly through the block. Daily totals match the SolarEdge app (in testing,
+  24.68 kWh on PVOutput against 24.6 kWh in the app).
+- **Generation only, by default.** The program only sends solar *generation* (energy and power). If something else
+  already sends your *consumption*, voltage, battery or temperature data to the same PVOutput system (for example a
+  Tesla Powerwall uploader), that data is left alone. It can send consumption from SolarEdge meters too, if you want
+  (see the [settings](#settings)).
+
+### It recovers by itself
+
+- **Downtime.** If the PC is off or offline, the program catches up when it's back, as far back as PVOutput accepts
+  (14 days, or 90 with a PVOutput donation).
+- **No duplicates.** Each 5-minute point is sent once. It's only sent again if SolarEdge later corrects the value.
+- **Restarts after failures.** Network problems and errors from SolarEdge or PVOutput are logged and retried. If
+  something more serious goes wrong, Windows restarts the program automatically.
+
+### Why setup includes a "developer account" and a sign-in step
+
+The new API doesn't use a simple API key. SolarEdge requires you to:
+
+1. create a free **developer account**,
+2. register a small **application** (just a name and some settings), and
+3. **approve** that application, once, using your normal SolarEdge (mySolarEdge) login. This is the same kind of
+   "Sign in with…" approval you'd give any app.
+
+After that, the program renews its access by itself every couple of hours. You'll only need to approve it again if
+the PC is off for more than two weeks.
+
+### Why it runs as a Windows service, and why setup changes some permissions
+
+A Windows *service* starts automatically when the PC starts, even before anyone logs in, and keeps running in the
+background.
+
+The program stores your SolarEdge access (encrypted) and your PVOutput API key on the PC. So during setup, the config
+file and the data folder are locked down so that only administrators and Windows itself can read them.
+
+### If you pay for a higher SolarEdge plan
+
+Set your plan in the settings and the program uses the extra credits: polling every 15 minutes around the clock,
+optional consumption data, and faster catch-up after downtime.
+
+---
+
+## Before you start: what you need
+
+Check every item before starting. Each one is needed.
+
+| ✔ | What | Why |
+|---|---|---|
+| ☐ | A **Windows 10 or Windows 11 PC (64-bit)** that stays on all day | The program runs on it. If the PC sleeps or is turned off, uploads pause and catch up later. |
+| ☐ | An **administrator account** on that PC (one that can approve "Do you want to allow this app to make changes?" prompts) | Installing a service and locking down files needs administrator rights. |
+| ☐ | Your **mySolarEdge login** (the email and password you use in the mySolarEdge app or at monitoring.solaredge.com), and you must be the **site owner** | Only the site owner can approve API access. See the note below. |
+| ☐ | A **PVOutput.org account** with your solar system already set up | This is where the data goes. |
+| ☐ | About **30–45 minutes** | Most of it is one-time setup on two websites. |
+| ☐ | Ideally, do it **during daylight** | So you can see real data in the test steps. |
+
+> **Are you the site owner?** Sign in at [monitoring.solaredge.com](https://monitoring.solaredge.com) and look at the
+> top bar. If you see only a **Sites** tab, that's normal for a homeowner. You still need to be the site's
+> *owner*: if your installer set the site up under their own account, ask them to make you the owner. If your
+> installer is no longer in business, SolarEdge has a site-transfer form: search for "SolarEdge transfer PV system
+> ownership".
+
+---
+
+## Install, step by step
+
+Follow the parts in order. Don't skip any. Each step says exactly what to click or type.
+
+> **Tip:** Where a step shows a grey code box, copy the text from the box exactly as it is, paste it where the step
+> says, and press **Enter**.
+
+### Part 1: Get your PVOutput details
+
+You need three things from PVOutput: your **API Key**, your **System Id**, and your **Status Interval**.
+
+1. Go to [pvoutput.org](https://pvoutput.org) and sign in.
+2. Click **Settings** in the menu at the top of the page.
+3. Find the **API Settings** section on the Settings page.
+   1. Set **API Access** to **Enabled**.
+   2. If the **API Key** box is empty, click **New Key**. A long string of letters and numbers appears.
+   3. Copy the API Key and paste it into a Notepad window so you don't lose it. Keep it private.
+4. On the same Settings page, find your system in the list of registered systems. Write down its **System Id** (a
+   number, for example `12345`).
+5. Still on the Settings page, check your **donation status**. If it says you have an active donation, write down
+   **"donation: yes"**. Otherwise write **"donation: no"**.
+6. Click **Save** at the bottom of the Settings page.
+7. Click the **Edit** link (or button) next to your system to open the **System Editor**.
+   1. Find **Status Interval** (in the live settings). Write down the value: it will be **5**, **10** or **15**
+      minutes.
+      - **5** or **15**: fine, leave it.
+      - **10**: change it to **5**. This program only works with 5 or 15, because SolarEdge's 15-minute blocks don't
+        split evenly into 10-minute slots.
+   2. Find the **Automatic Uploads** section. If a **SolarEdge** device is selected there, change it to **None** (it
+      no longer works and would conflict).
+   3. Click **Save**.
+
+You should now have written down: **API Key**, **System Id**, **Status Interval** (5 or 15) and **donation yes/no**.
+
+### Part 2: Create your SolarEdge developer account and application
+
+This is done once, on SolarEdge's developer website. You'll end up with a **Client ID** and a **Client Secret**:
+think of them as the username and password for this program.
+
+#### 2a. Sign in and create the developer account
+
+1. Go to [developer.solaredge.com](https://developer.solaredge.com).
+2. Click **Sign in**.
+3. Sign in with your **mySolarEdge** email and password (the same ones you use in the mySolarEdge app).
+   - If you don't have a mySolarEdge login, ask your installer to set you up as the site owner first (see
+     [Before you start](#before-you-start-what-you-need)).
+4. The first time you sign in, SolarEdge asks you to fill in a **developer account profile**. Enter:
+   - **Company Name:** your own name, for example `Jane Smith`. Use English letters and numbers only (no accents,
+     no symbols). It's just a label.
+   - **Industry type:** **Other / Hobbyist**.
+   - **Expected monthly API usage:** **Low - personal project**.
+   - Fill in any other required fields with your own details.
+5. Submit the profile. Your developer account is now on the **Free** plan (2,000 credits a month). You don't need a
+   credit card.
+
+<!-- 📷 SCREENSHOT: developer account profile form (Company Name / Industry type / Expected usage) -->
+
+#### 2b. Create the application
+
+1. In the developer console, click **Create Application**.
+2. **Step 1 (details).** Enter:
+   - **Name:** `PVOutput Uploader` (any name is fine).
+   - **Description:** `Uploads my solar production to PVOutput`.
+   - **Service:** **Monitoring API**.
+   - Click **Next**.
+
+<!-- 📷 SCREENSHOT: Create Application – step 1 (Name, Description, Service = Monitoring API) -->
+
+3. **Step 2 (access type).** Choose **Site Access**.
+   - Don't choose *Fleet Access*. It's for installers, and it won't be available on a homeowner account anyway.
+
+<!-- 📷 SCREENSHOT: Create Application – step 2, Site Access selected -->
+
+4. Still in step 2, fill in the **OAuth** settings **exactly** as below. Copy and paste them so there are no typos.
+
+   | Field | What to enter |
+   |---|---|
+   | **Origin URL** | `http://localhost:8765` |
+   | **Redirect URI** | `http://localhost:8765/callback` |
+   | **Returned URL** | *(leave empty)* |
+   | **Scopes** | tick **both** `SITE_DATA` **and** `DEVICE_DATA` |
+
+   > The Redirect URI must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
+   > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
+
+<!-- 📷 SCREENSHOT: Create Application – OAuth settings (Origin URL, Redirect URI, Returned URL empty, Scopes) -->
+
+5. Click **Next** / **Create**.
+6. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
+   - Copy **both** into your Notepad window straight away.
+   - ⚠️ **The Client Secret is only shown once.** If you lose it, you'll have to generate a new one in the console.
+   - Keep the Client Secret private, like a password.
+
+<!-- 📷 SCREENSHOT: Create Application – step 3, Client ID and Client Secret (blur the secret!) -->
+
+You should now also have: **Client ID** and **Client Secret**.
+
+### Part 3: Find your location and time zone
+
+The program uses your location to work out sunrise and sunset, so it doesn't contact SolarEdge at night.
+
+1. Open [Google Maps](https://maps.google.com) and find your house.
+2. **Right-click** on your roof. A menu appears with two numbers at the top, for example `-33.7458, 151.1412`.
+3. **Click those numbers** to copy them, and paste them into your Notepad window.
+   - The **first** number is your **latitude**. It's **negative** in the southern hemisphere (Australia, New
+     Zealand, South Africa, South America).
+   - The **second** number is your **longitude**. It's **negative** west of London (the Americas).
+   - Two decimal places are enough (for example `-33.75` and `151.14`).
+4. Find your **time zone name** in the "TZ identifier" column of
+   [this list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), for example:
+   - Sydney, Melbourne, Canberra: `Australia/Sydney` or `Australia/Melbourne`
+   - Brisbane: `Australia/Brisbane`
+   - Adelaide: `Australia/Adelaide`
+   - Perth: `Australia/Perth`
+   - Auckland: `Pacific/Auckland`
+   - London: `Europe/London`
+   - New York: `America/New_York`
+
+You should now also have: **latitude**, **longitude** and **time zone name**.
+
+### Part 4: Download the program
+
+1. Go to this project's [**Releases**](../../releases) page.
+2. Under the newest release (the one at the top), open **Assets** and click the file named
+   `SolarEdgeUploader-vX.Y.Z-win-x64.zip` (`X.Y.Z` is the version number, for example `v0.1.4`).
+3. Your browser saves it to your **Downloads** folder. Don't open or unzip it yet: the next part does that.
+
+### Part 5: Open PowerShell as administrator and unzip the program
+
+All the remaining steps are done in **PowerShell**, a command window built into Windows. It has to be opened
+**as administrator**.
+
+1. Click the **Start** button (or press the **Windows** key).
+2. Type `PowerShell`.
+3. In the results, **right-click** **Windows PowerShell** and choose **Run as administrator**.
+4. Windows asks *"Do you want to allow this app to make changes to your device?"*. Click **Yes**.
+5. A blue (or black) window opens. Check that the title bar starts with **Administrator:**. If it doesn't, close
+   the window and repeat from step 1.
+
+> Keep this window open for the rest of the install. If you close it, open it again the same way (as
+> administrator) and run step 9 below (the `cd` command) before carrying on.
+
+6. **Unblock the download.** Windows marks downloaded files as "from the internet", which stops the setup script
+   from running. Copy the line below, paste it into PowerShell (right-click in the window to paste), and press
+   **Enter**:
+
    ```powershell
-   .\SolarEdgeUploader.exe validate     # checks the config
-   .\SolarEdgeUploader.exe authorize    # opens SolarEdge sign-in; approve access to your site
-   .\SolarEdgeUploader.exe test         # checks PVOutput, reads the last 2 hours from SolarEdge (1 credit), uploads nothing
-   .\install-service.ps1                # locks down the config and data folder, installs and starts the service
+   Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Unblock-File
    ```
-   `authorize` listens on the Redirect URI for SolarEdge's reply. If that doesn't work (say, the port is taken), copy
-   the address your browser ends up on and paste it when asked.
 
-`install-service.ps1` replaces the permissions on `uploader.json` and the data folder (and everything in it) with
-Administrators and SYSTEM only, using the same config and data paths the app uses (including the
-`SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It stops if any step fails, refuses to
-install before `authorize` has been run, and installs a delayed-auto-start service with restart-on-failure. Pass
-`-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config` and with
-the resolved data folder pinned in its environment. The app also locks the data
-folder down itself (owner Administrators, access Administrators and SYSTEM) when it's run elevated, and `authorize`
-won't save tokens if it can't, so they're protected before the service is installed.
+   Nothing is printed if it worked.
 
-**Moving the data folder later:** the service's data folder is pinned when it's installed, so editing
-`DataDirectory` and restarting isn't enough. In an elevated PowerShell:
-1. `Stop-Service SolarEdgeUploader`.
-2. Change `DataDirectory` in `uploader.json`. If you set `SOLAREDGE_UPLOADER_DataDirectory` in this shell, update or
-   remove it too, because it takes precedence.
-3. `.\SolarEdgeUploader.exe status` (add `--config <file>` if your config isn't beside the exe): this creates the new
-   folder and locks it to Administrators and SYSTEM before anything is put in it. Check that it shows no
-   "Couldn't restrict" warning.
-4. Copy the old folder's contents into the new one. That keeps the tokens, the credit count, the fetched data and
-   what's already been sent. To start afresh instead, copy just `credits.json` (so this month's credit count isn't
-   lost and the budget stays right), then run `.\SolarEdgeUploader.exe authorize` (with the same `--config`). A fresh
-   start fetches from today only; anything the old folder hadn't uploaded stays there unless you set
-   `Budget.InitialBackfillDays` before the first poll (PVOutput accepts up to 14 days, or 90 with a donation).
-5. Re-run `.\install-service.ps1`, with the same `-ConfigPath` if you used one when installing. It re-secures
-   everything in the folder, checks for the tokens, updates the pinned folder and restarts the service.
+7. **Create the program folder and unzip into it.** If you've downloaded more than one version, this uses the
+   newest. Paste and press **Enter**:
 
-The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
-restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
+   ```powershell
+   $zip = Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
+   Expand-Archive -Path $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
+   ```
 
-To remove it: `.\uninstall-service.ps1`. Config, tokens and data are left in place.
+8. **Allow the setup script to run in this window.** Windows blocks PowerShell scripts by default. This line allows
+   them **only in this PowerShell window, until you close it**, and changes nothing else on your PC. Paste and press
+   **Enter**:
 
-## Configuration
+   ```powershell
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+   ```
 
-`uploader.json` is read from beside the exe, or from `--config <file>` or the `SOLAREDGE_UPLOADER_CONFIG` environment
-variable. Any setting can be overridden with an environment variable named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for
-example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after editing, except for `DataDirectory`
-(see [Moving the data folder later](#install)).
+9. **Go into the program folder.** Paste and press **Enter**:
+
+   ```powershell
+   cd 'C:\Program Files\SolarEdgeUploader'
+   ```
+
+   The prompt now ends with `C:\Program Files\SolarEdgeUploader>`.
+
+10. **Check the files are there.** Paste and press **Enter**:
+
+    ```powershell
+    Get-ChildItem
+    ```
+
+    The list should include `SolarEdgeUploader.exe`, `uploader.sample.json`, `install-service.ps1` and
+    `uninstall-service.ps1`.
+
+### Part 6: Create your settings file (`uploader.json`)
+
+The program reads its settings from a file called `uploader.json`. You'll make it from the sample file.
+
+1. **Copy the sample.** Paste and press **Enter**:
+
+   ```powershell
+   Copy-Item .\uploader.sample.json .\uploader.json
+   ```
+
+2. **Open it in Notepad.** Paste and press **Enter**:
+
+   ```powershell
+   notepad .\uploader.json
+   ```
+
+   > Open it this way, from the administrator PowerShell window. If you open it from File Explorer instead, Notepad
+   > won't be allowed to save it in `C:\Program Files`.
+
+3. Notepad shows this:
+
+   ```json
+   {
+     "SolarEdge": {
+       "ClientId": "YOUR-SITE-ACCESS-APP-CLIENT-ID",
+       "ClientSecret": "YOUR-SITE-ACCESS-APP-CLIENT-SECRET",
+       "RedirectUri": "http://localhost:8765/callback",
+       "InverterSerials": [],
+       "UploadConsumption": false,
+       "UploadVoltage": false
+     },
+     "PvOutput": {
+       "ApiKey": "YOUR-PVOUTPUT-API-KEY",
+       "SystemId": 12345,
+       "StatusIntervalMinutes": 5,
+       "DonationMode": false,
+       "MaxRequestsPerHour": 20,
+       "DryRun": false
+     },
+     "Budget": {
+       "Tier": "Free",
+       "BillingCycleDay": 1,
+       "BudgetFraction": 0.85,
+       "MinPollMinutes": 15,
+       "MaxPollMinutes": 120,
+       "CountTokenRefreshes": false,
+       "InitialBackfillDays": 0
+     },
+     "Location": {
+       "Latitude": -33.87,
+       "Longitude": 151.21,
+       "DaylightPaddingMinutes": 30
+     },
+     "TimeZone": "Australia/Sydney",
+     "DataDirectory": "C:\\ProgramData\\SolarEdgeUploader"
+   }
+   ```
+
+4. **Change only these values.** Replace what's between the quotes, or the number, and nothing else:
+
+   | Line | Replace with | Example |
+   |---|---|---|
+   | `"ClientId": "…"` | your SolarEdge **Client ID** (Part 2), inside the quotes | `"ClientId": "a1b2c3d4…"` |
+   | `"ClientSecret": "…"` | your SolarEdge **Client Secret** (Part 2), inside the quotes | `"ClientSecret": "Xy7…"` |
+   | `"ApiKey": "…"` | your PVOutput **API Key** (Part 1), inside the quotes | `"ApiKey": "0123abcd…"` |
+   | `"SystemId": 12345` | your PVOutput **System Id**, a number **without** quotes | `"SystemId": 54321` |
+   | `"StatusIntervalMinutes": 5` | your PVOutput **Status Interval**: `5` or `15`, without quotes | `"StatusIntervalMinutes": 5` |
+   | `"DonationMode": false` | `true` if you have an active PVOutput donation, otherwise leave `false` (lowercase, no quotes) | `"DonationMode": true` |
+   | `"Latitude": -33.87` | your **latitude** (Part 3), a number without quotes, keep the minus sign if it has one | `"Latitude": -33.75` |
+   | `"Longitude": 151.21` | your **longitude** (Part 3), a number without quotes | `"Longitude": 151.14` |
+   | `"TimeZone": "Australia/Sydney"` | your **time zone name** (Part 3), inside the quotes | `"TimeZone": "Australia/Brisbane"` |
+
+   Leave everything else exactly as it is.
+
+   **Rules for this file. Breaking one stops the program starting:**
+   - Keep every `"` quote, `:` colon, `,` comma, `{` and `}` exactly where they are.
+   - Text values go **inside quotes**. Numbers, `true` and `false` have **no** quotes.
+   - `true` and `false` are lowercase.
+   - Don't add a comma after the last item in a `{ … }` block.
+   - In the `DataDirectory` path, every backslash is doubled (`\\`). Leave that line alone.
+
+5. Save the file: in Notepad press **Ctrl+S**, then close Notepad.
+
+### Part 7: Check your settings
+
+1. In PowerShell, paste and press **Enter**:
+
+   ```powershell
+   .\SolarEdgeUploader.exe validate
+   ```
+
+2. You should see:
+
+   ```
+   C:\Program Files\SolarEdgeUploader\uploader.json is valid.
+   ```
+
+3. If you see **Configuration errors** instead, each line says what's wrong. Run `notepad .\uploader.json`, fix it,
+   save, and run `validate` again until it says **is valid**. A message mentioning *"JSON"* or *"line"* usually
+   means a missing quote, comma or brace (see the rules in Part 6).
+
+### Part 8: Approve access to your SolarEdge site (`authorize`)
+
+This is the one-time approval explained in [Why setup includes a "developer account"](#why-setup-includes-a-developer-account-and-a-sign-in-step).
+
+1. In PowerShell, paste and press **Enter**:
+
+   ```powershell
+   .\SolarEdgeUploader.exe authorize
+   ```
+
+2. PowerShell prints a long web address, and your web browser opens it automatically. The console says it is
+   *waiting* for SolarEdge.
+   - If no browser opens, copy the whole address PowerShell printed (it starts with
+     `https://connect.solaredge.com/authorize?`) and paste it into your browser.
+3. In the browser, sign in with your **mySolarEdge** email and password (the site owner's).
+4. If you own more than one site, choose the one to connect.
+5. SolarEdge shows a consent screen naming your application (for example "PVOutput Uploader"). Click **Approve**.
+6. The browser shows a short page saying **Done. You can close this tab and go back to the console.** Close the tab.
+7. Back in PowerShell you should see:
+
+   ```
+   Authorised for SolarEdge site 1234567. Tokens saved (encrypted) to C:\ProgramData\SolarEdgeUploader\tokens.dat.
+   Next: run 'SolarEdgeUploader.exe test', then install the service.
+   ```
+
+**If step 6 didn't happen** (for example the browser says *"This site can't be reached"*, or PowerShell says it
+timed out), do this instead:
+
+1. Look at the browser's **address bar**. It looks like
+   `http://localhost:8765/callback?code=AbC123…&site_id=1234567`.
+2. Note the value after `code=` (up to the `&`) and the number after `site_id=`.
+3. In PowerShell, press **Ctrl+C** to stop the waiting command, then run this (replace the two values), **within a
+   minute or two**, because the code expires quickly and only works once:
+
+   ```powershell
+   .\SolarEdgeUploader.exe authorize --code PASTE-THE-CODE-HERE --site 1234567
+   ```
+
+4. You should see `Authorised for SolarEdge site …` as in step 7. If it says the code wasn't accepted, start Part 8
+   again from step 1.
+
+### Part 9: Test the connections
+
+1. Paste and press **Enter**:
+
+   ```powershell
+   .\SolarEdgeUploader.exe test
+   ```
+
+   This checks PVOutput, then reads the last 2 hours from SolarEdge (**1 credit**). It **doesn't upload anything**.
+
+2. You should see something like this (during daylight):
+
+   ```
+   PVOutput OK: system 'My House' (6930 W), 5-minute status interval.
+   Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit; 0 used this cycle)...
+   SolarEdge OK: 9 15-minute values.
+     2026-12-03 14:30       728 Wh      3330 W   227.1 V
+     2026-12-03 14:45       764 Wh      2740 W   235.6 V
+     ...
+   These would become PVOutput statuses like (energy here is only from the last 2 hours):
+     20261203,16:15,3339,723
+     ...
+   ```
+
+   - The times should be in **your local time**.
+   - At night, the SolarEdge part shows few or no values. That's normal.
+
+3. If a line says **FAILED**, see [Troubleshooting](#troubleshooting).
+
+### Part 10 (recommended): Try a "dry run"
+
+A dry run does everything except actually send the data, so you can see what *would* be uploaded. Do it during
+daylight.
+
+1. Open the settings: `notepad .\uploader.json`
+2. Change `"DryRun": false` to `"DryRun": true`. Save (**Ctrl+S**) and close Notepad.
+3. Run the program in the window (not as a service yet):
+
+   ```powershell
+   .\SolarEdgeUploader.exe
+   ```
+
+4. Within a few seconds you should see lines like:
+
+   ```
+   info: ...UploaderWorker[0] SolarEdge → PVOutput uploader 0.1.4 started. Site 1234567. Tier Free: ... (DRY RUN).
+   info: SolarEdge[0] SolarEdge inverters/telemetry ... (credits used this cycle: 2)
+   info: ...UploaderWorker[0] Poll done: 1 SolarEdge calls, 40 15-minute values
+   info: PVOutput[0] DRY RUN >>> 20261204,06:05,2,30;20261204,06:10,3,30;...
+   info: ...UploaderWorker[0] Next SolarEdge poll 2026-12-04 10:47 (every 15 min (1697 credits left this cycle))
+   ```
+
+   - The `DRY RUN >>>` lines list what would be sent: `date,time,energy so far today (Wh),power (W)`. The energy
+     should climb through the day.
+   - At night it just says `Next SolarEdge poll … (waiting for daylight)`. That's normal.
+5. Press **Ctrl+C** to stop it.
+6. Open the settings again (`notepad .\uploader.json`), change `"DryRun": true` back to `"DryRun": false`, save and
+   close.
+
+### Part 11: Install it as a Windows service
+
+1. Make sure `"DryRun"` is `false` in `uploader.json` (Part 10, step 6).
+2. Paste and press **Enter**:
+
+   ```powershell
+   .\install-service.ps1
+   ```
+
+3. The script:
+   - checks your settings,
+   - locks `uploader.json` and the data folder (`C:\ProgramData\SolarEdgeUploader`) so only administrators and
+     Windows can read them,
+   - checks that Part 8 (`authorize`) was done,
+   - installs the **SolarEdgeUploader** service (starts automatically with Windows, and restarts itself if it ever
+     fails),
+   - starts it.
+4. It finishes by showing a small table. **Status** should say **Running**:
+
+   ```
+   Name              Status  StartType
+   ----              ------  ---------
+   SolarEdgeUploader Running Automatic
+   ```
+
+   If you see red error text instead, see [Troubleshooting](#troubleshooting).
+
+The service uploads everything since sunrise straight away, then keeps going by itself. You can close PowerShell.
+
+### Part 12: Check it's working
+
+Wait about 20 minutes (during daylight), then check:
+
+1. **Is the service running?** In an administrator PowerShell, paste and press **Enter**:
+
+   ```powershell
+   Get-Service SolarEdgeUploader
+   ```
+
+   **Status** should be **Running**.
+
+2. **What is it doing?** Paste and press **Enter**:
+
+   ```powershell
+   cd 'C:\Program Files\SolarEdgeUploader'; .\SolarEdgeUploader.exe status
+   ```
+
+   This shows credits used, the last and next poll, and today's polling times.
+
+3. **The log.** Paste and press **Enter** (shows the last 20 lines of today's log):
+
+   ```powershell
+   Get-Content "C:\ProgramData\SolarEdgeUploader\logs\uploader-$(Get-Date -Format yyyy-MM-dd).log" -Tail 20
+   ```
+
+   Look for `>>>` lines (data sent) followed by `<<< Success` lines (PVOutput accepted it). `WARN` or `ERROR` lines
+   mean something needs attention.
+
+   > If you try to open `C:\ProgramData\SolarEdgeUploader` in File Explorer, Windows may offer a **Continue** button
+   > to give your account access. Don't click it, because that weakens the protection set up in Part 11. Use the
+   > PowerShell command above instead.
+
+4. **PVOutput.** Open your system's live (daily) graph on PVOutput. Today's generation should be there, up to
+   15–30 minutes ago.
+
+5. **SolarEdge credits.** In [developer.solaredge.com](https://developer.solaredge.com), the **Credit cycle** gauge
+   should go up by about 4 an hour during the day and stay well under 2,000 for the month.
+
+### Part 13: Keep the PC awake
+
+The program can only run while the PC is on and awake.
+
+1. Open **Settings → System → Power** (Windows 11: **Power & battery**).
+2. Under **Screen and sleep** (Windows 11: **Screen, sleep & hibernate timeouts**), set **"When plugged in, put my
+   device to sleep after"** to **Never**. Turning the *screen* off is fine.
+
+If the PC does sleep or restart, the program catches up when it's back.
+
+**You're done.**
+
+---
+
+## Updating to a new version
+
+Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't need to repeat Parts 1–3, 6, 8 or 11.
+
+1. Download the new `SolarEdgeUploader-vX.Y.Z-win-x64.zip` from [Releases](../../releases) (Part 4).
+2. Open **PowerShell as administrator** (Part 5, steps 1–5).
+3. Paste these lines one at a time, pressing **Enter** after each:
+
+   ```powershell
+   Stop-Service SolarEdgeUploader
+   Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Unblock-File
+   $zip = Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
+   Expand-Archive -Path $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
+   Start-Service SolarEdgeUploader
+   ```
+
+   This overwrites the program files. Your `uploader.json` isn't in the zip, so it's never overwritten.
+
+4. Check the new version is running:
+
+   ```powershell
+   Get-Content "C:\ProgramData\SolarEdgeUploader\logs\uploader-$(Get-Date -Format yyyy-MM-dd).log" -Tail 5
+   ```
+
+   The newest `started` line should show the new version number.
+
+Read the release notes (or `CHANGELOG.md`) for anything you need to change in `uploader.json`. Usually there's
+nothing.
+
+---
+
+## Uninstalling
+
+1. Open **PowerShell as administrator** (Part 5, steps 1–5), then paste these one at a time:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+   cd 'C:\Program Files\SolarEdgeUploader'
+   .\uninstall-service.ps1
+   ```
+
+   This stops and removes the service. It leaves your files.
+
+2. To remove everything, also run:
+
+   ```powershell
+   cd $HOME
+   Remove-Item 'C:\Program Files\SolarEdgeUploader' -Recurse -Force
+   Remove-Item 'C:\ProgramData\SolarEdgeUploader' -Recurse -Force
+   ```
+
+3. Optionally, delete the application in [developer.solaredge.com](https://developer.solaredge.com). That also
+   cancels the access you approved in Part 8.
+
+---
+
+## Troubleshooting
+
+| What you see | What it means / what to do |
+|---|---|
+| `…cannot be loaded because running scripts is disabled on this system` | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` in the same window (Part 5, step 8), then try again. |
+| `…is not digitally signed` or `…cannot be loaded. The file … is not digitally signed` | The files are still marked as downloaded. Run `Get-ChildItem 'C:\Program Files\SolarEdgeUploader' | Unblock-File`, then try again. |
+| `The term '.\SolarEdgeUploader.exe' is not recognized` | PowerShell isn't in the program folder. Run `cd 'C:\Program Files\SolarEdgeUploader'` first. |
+| Notepad says *Access is denied* or *You don't have permission* when saving | Notepad wasn't opened from an **administrator** PowerShell. Close it and run `notepad .\uploader.json` from the administrator window. |
+| `validate` shows *Configuration errors* | Each line explains the problem. A *JSON* error means a missing or extra quote, comma or brace: compare carefully with the sample in Part 6. |
+| `validate`: *"PvOutput.StatusIntervalMinutes must be 5 or 15"* | Set your PVOutput Status Interval to 5 (Part 1, step 7), and `StatusIntervalMinutes` to the same value. |
+| `authorize`: *"Couldn't restrict … to Administrators and SYSTEM"* | PowerShell isn't running as administrator. Close it and reopen it **as administrator** (Part 5). |
+| `authorize`: the browser shows *"This site can't be reached"* at `localhost:8765` after approving | Follow **"If step 6 didn't happen"** under Part 8. |
+| `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
+| SolarEdge sign-in says your login can't approve, or you can't see your site | You're not the site **owner**. See the note in [Before you start](#before-you-start-what-you-need). |
+| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The Redirect URI in your SolarEdge application and in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
+| `test`: `PVOutput FAILED: … 401` | The PVOutput **API Key** or **System Id** in `uploader.json` is wrong, or API Access isn't enabled (Part 1). |
+| `test`: *"PVOutput's status interval is X min but PvOutput.StatusIntervalMinutes is Y"* | Make them the same (5 or 15). |
+| `test`: `SolarEdge FAILED: … 401` or *"Run 'SolarEdgeUploader.exe authorize'"* | Do Part 8 again. |
+| `test`: `SolarEdge FAILED: … 403` | The application doesn't have both scopes (**SITE_DATA** and **DEVICE_DATA**), or it's *Fleet* instead of *Site Access*, or you're not the site owner. Fix the application (Part 2) and run `authorize` again. |
+| `install-service.ps1`: *"No SolarEdge authorisation yet"* | Do Part 8 first. |
+| Service shows **Stopped** shortly after starting | Look at the log (Part 12, step 3). *"No SolarEdge authorisation found"*: do Part 8, then `Start-Service SolarEdgeUploader`. |
+| Nothing new on PVOutput at night | Normal: no sun, no polls. The first poll is 15–30 minutes after sunrise. |
+| PVOutput is 15–30 minutes behind the SolarEdge app | Normal: data is collected in 15-minute blocks every 15–16 minutes. |
+| Log: *"monthly credit limit reached"* | Something else is also using your SolarEdge credits, or the plan changed. Polling resumes when the credit cycle resets. Lower `BudgetFraction` if you use the API for other things. |
+
+Still stuck? Open an issue on this repository with the last 50 lines of the log (**remove** any API keys or
+secrets first).
+
+---
+
+## Reference
+
+### Settings
+
+`uploader.json` is read from beside the exe, from `--config <file>`, or from the file named in the
+`SOLAREDGE_UPLOADER_CONFIG` environment variable. Any setting can also be overridden with an environment variable
+named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the
+service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDirectory` (see
+[Moving the data folder](#moving-the-data-folder)).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `SolarEdge.ClientId` / `ClientSecret` | — | From your Site Access app. Required. |
-| `SolarEdge.RedirectUri` | `http://localhost:8765/callback` | Must match the app exactly. |
+| `SolarEdge.ClientId` / `ClientSecret` | — | From your Site Access application. Required. |
+| `SolarEdge.RedirectUri` | `http://localhost:8765/callback` | Must match the application exactly. |
 | `SolarEdge.SiteId` | from `authorize` | Only needed to override the approved site. |
 | `SolarEdge.InverterSerials` | all | Sum only these inverters, e.g. `["7E1234B5-67"]`. |
-| `SolarEdge.UploadConsumption` | `false` | Also read the meters and send v3/v4, for whole days including the night (fetched on the first poll after sunrise on Free). Costs roughly a second credit per poll. Leave off if something else already sends consumption. |
+| `SolarEdge.UploadConsumption` | `false` | Also read the site's meters and send consumption (v3/v4), for whole days including the night (on Free, the night is fetched on the first poll after sunrise). Costs roughly a second credit per poll. Leave off if something else already sends consumption. |
 | `SolarEdge.UploadVoltage` | `false` | Send inverter AC voltage as v6. Leave off if something else already sends voltage. |
 | `PvOutput.ApiKey` / `SystemId` | — | Required. |
 | `PvOutput.StatusIntervalMinutes` | `5` | Must match your PVOutput system: 5 or 15. |
@@ -101,81 +714,114 @@ example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after 
 | `PvOutput.DryRun` | `false` | Log what would be sent, send nothing. Nothing is recorded as sent, so turning it off uploads everything for real. |
 | `Budget.Tier` | `Free` | `Free`, `BusinessStarter`, `BusinessGrowth`, `BusinessPro`, or `Custom`. |
 | `Budget.MonthlyCredits` / `CallsPerMinute` | tier's | Override the tier's limits (required for `Custom`). |
-| `Budget.BillingCycleDay` | `1` | Day of the month your credits reset (see Usage in the developer console). |
-| `Budget.BudgetFraction` | `0.85` | Share of the monthly credits to plan for. The rest is headroom for your own testing. |
+| `Budget.BillingCycleDay` | `1` | Day of the month your credits reset (see the developer console). |
+| `Budget.BudgetFraction` | `0.85` | Share of the monthly credits to plan for. The rest is headroom. |
 | `Budget.MinPollMinutes` / `MaxPollMinutes` | `15` / `120` | Bounds on the poll interval. |
-| `Budget.DaylightOnly` | Free: on, paid: off | Only schedule polls between sunrise and just after sunset. Night-time data is never requested either way. |
-| `Budget.CountTokenRefreshes` | `false` | Treat a token refresh (every 2 hours while polling) as costing a credit. They didn't when this was written (December 2026); if refreshes start showing in the console's credit usage, set this to `true` and the planner reserves credits for them. |
+| `Budget.DaylightOnly` | Free: on, paid: off | Only poll from the end of the first 15-minute block after sunrise until sunset, plus one final poll after sunset. Night-time generation is never requested either way. |
+| `Budget.CountTokenRefreshes` | `false` | Treat a token refresh (every 2 hours while polling) as costing a credit. They didn't as of December 2026; if refreshes start showing in the console's credit usage, set this to `true` and the planner reserves credits for them. |
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
 | `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
-| `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). |
-| `Location.DaylightPaddingMinutes` | `30` | Fetch from this long before sunrise to this long after sunset (0–180). |
-| `TimeZone` | PC's | The site's zone, IANA or Windows id, e.g. `Australia/Sydney`. |
-| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit ledger, fetched data, sent log. Must be a full path. |
+| `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). Required. |
+| `Location.DaylightPaddingMinutes` | `30` | Data is fetched from this long before sunrise to this long after sunset (0–180). |
+| `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
+| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path. |
 | `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
 
-### Free-tier credit maths
+### Free-tier credit maths (Sydney, December)
 
 | | Credits |
 |---|---|
 | Monthly allowance (Free) | 2,000 |
 | Planned (`BudgetFraction` 0.85) | 1,700 |
-| Sydney summer: ~15 h polling window × 31 days → one poll every ~16–17 minutes | ~1,700 |
+| Final poll after sunset, 1 a day × 31 | 31 |
+| Left for polls: ~13.9 h a day (06:00 to sunset) × 31 days → one poll every ~15–16 minutes | ~1,669 |
 
-Token refreshes (every 2 hours while polling) don't use credits. If SolarEdge ever starts charging for them, set
-`CountTokenRefreshes` to `true`: about 230 credits a month are then reserved for them and polling slows to every
-~18–20 minutes. Even if it's left `false`, they would fit in the 15% headroom.
-
-Winter days are shorter, so the same credits allow the 15-minute minimum. The service re-plans before every poll from
+Winter days are shorter, so the same credits allow the 15-minute minimum. The program re-plans before every poll from
 what's actually been used, so a catch-up after downtime just slows polling a little for the rest of the cycle.
 
-The SolarEdge API doesn't report how many credits you've used, so the service keeps its own count. If other apps use
-the same developer account, lower `BudgetFraction`. If SolarEdge says the monthly limit is reached, the service stops
-calling until the next cycle but still refreshes the token weekly so the authorisation doesn't lapse.
+Token refreshes (every 2 hours while polling) don't use credits. If SolarEdge ever starts charging for them, set
+`CountTokenRefreshes` to `true`: around 200 credits a month are then reserved for them and polling slows slightly.
+Even if it's left `false`, they would fit in the 15% headroom.
 
-## Commands
+If other apps use the same SolarEdge developer account, lower `BudgetFraction`. If SolarEdge reports the monthly
+limit is reached, the program stops calling until the next cycle, but still refreshes its access weekly so the
+approval doesn't lapse.
+
+### Commands
 
 ```
-SolarEdgeUploader.exe                 run (as the service, or in a console window for testing)
-SolarEdgeUploader.exe authorize       approve access to your SolarEdge site (once; again if it ever lapses)
-SolarEdgeUploader.exe validate        check uploader.json and exit
-SolarEdgeUploader.exe test            PVOutput check + one SolarEdge read (1 credit); uploads nothing
+SolarEdgeUploader.exe                       run (as the service, or in a console window for testing)
+SolarEdgeUploader.exe authorize             approve access to your SolarEdge site (once; again if it ever lapses)
+SolarEdgeUploader.exe authorize --code C --site S   finish an approval by hand (see Part 8)
+SolarEdgeUploader.exe validate              check uploader.json and exit
+SolarEdgeUploader.exe test                  PVOutput check + one SolarEdge read (1 credit); uploads nothing
 SolarEdgeUploader.exe test --no-solaredge   PVOutput check only
-SolarEdgeUploader.exe status          credits used, next poll, how far data has been fetched
+SolarEdgeUploader.exe status                credits used, last/next poll, today's polling times
+(any command)  --config <file>              use a settings file other than uploader.json next to the exe
 ```
 
-## Logs and data
+### Logs and data
 
-- `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as `<<<`.
+- `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as
+  `<<<`.
 - Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
-- `<DataDirectory>\tokens.dat`: SolarEdge tokens, encrypted with Windows DPAPI (machine scope) and readable only by
+- `<DataDirectory>\tokens.dat`: SolarEdge access, encrypted with Windows DPAPI (machine scope), readable only by
   Administrators and SYSTEM.
-- `<DataDirectory>\credits.json`: the credit ledger for the SolarEdge developer account.
+- `<DataDirectory>\credits.json`: the credit count for the SolarEdge developer account.
 - `<DataDirectory>\site-<id>\`: fetch progress (`coverage.json`) and fetched 15-minute data (`buckets\`) for one
   SolarEdge site.
 - `<DataDirectory>\pvoutput-<host>-<system>\sent.json`: what's been sent to that PVOutput system.
 
 Because data is kept per SolarEdge site and per PVOutput system, changing either in the config starts afresh instead
-of mixing them up. `test` and `status` can be run while the service is running; files shared between them are locked
-so neither loses the other's changes.
+of mixing them up. `test` and `status` can be run while the service is running.
 
-## SolarEdge authorisation
+### SolarEdge access (approval) details
 
-SolarEdge's homeowner access is OAuth only; there's no long-lived API key. Access tokens last 2 hours. Every refresh
-returns a new refresh token, and a refresh token expires after 14 days without use. The service saves each new token
-before using it (if the save fails it keeps the new token in memory and keeps retrying) and refreshes at least weekly.
-If the authorisation is ever lost (for example the PC was off for more than two weeks), the log says so; run
-`authorize` again. That's safe to do while the service is running; if you authorised a different site, the service
-stops on its next SolarEdge call and Windows restarts it on the new site. If saving a refreshed token ever fails, the
-service keeps using it from memory and keeps retrying the save, but a restart before the save succeeds means running
-`authorize` again.
+SolarEdge's homeowner access is OAuth only; there's no long-lived API key. Access lasts 2 hours and is renewed
+automatically; each renewal gives a new renewal token, which expires after 14 days without use. The program saves
+each new token before using it and renews at least weekly. If access is ever lost (for example the PC was off for
+more than two weeks), the log says so: run `authorize` again (Part 8). That's safe while the service is running. If
+you approve a *different* site, the service restarts itself on the new site.
 
-## How it works
+SolarEdge's approval redirect only carries `code` and `site_id`, so `authorize` asks for confirmation before replacing
+an existing approval with one for a different site.
+
+### Install script details
+
+`install-service.ps1` uses the same config and data paths as the program (including the
+`SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It replaces the permissions on the
+config file and the data folder (and everything in it) with Administrators and SYSTEM only, refuses to install before
+`authorize` has been run, installs a delayed-auto-start service with restart-on-failure, and stops if any step fails.
+Pass `-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config`
+and with the data folder pinned in its environment.
+
+The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
+restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
+
+### Moving the data folder
+
+The service's data folder is pinned when it's installed, so editing `DataDirectory` and restarting isn't enough. In an
+administrator PowerShell, in the program folder:
+1. `Stop-Service SolarEdgeUploader`.
+2. Change `DataDirectory` in `uploader.json`. If you set `SOLAREDGE_UPLOADER_DataDirectory` in this shell, update or
+   remove it too, because it takes precedence.
+3. `.\SolarEdgeUploader.exe status` (add `--config <file>` if your config isn't beside the exe): this creates the new
+   folder and locks it to Administrators and SYSTEM before anything is put in it. Check that it shows no
+   "Couldn't restrict" warning.
+4. Copy the old folder's contents into the new one. That keeps the SolarEdge access, the credit count, the fetched
+   data and what's already been sent. To start afresh instead, copy just `credits.json` (so this month's credit count
+   isn't lost), then run `.\SolarEdgeUploader.exe authorize` (with the same `--config`). A fresh start fetches from
+   today only; anything the old folder hadn't uploaded stays there unless you set `Budget.InitialBackfillDays` before
+   the first poll (PVOutput accepts up to 14 days, or 90 with a donation).
+5. Re-run `.\install-service.ps1`, with the same `-ConfigPath` if you used one when installing. It re-secures
+   everything in the folder, checks for the SolarEdge access, updates the pinned folder and restarts the service.
+
+### How it works in detail
 
 See [docs/design.md](docs/design.md).
 
-## Building
+### Building
 
 ```
 dotnet test
@@ -185,7 +831,7 @@ dotnet publish src/SolarEdgeUploader.Service -c Release -r win-x64 -o publish
 GitHub Actions builds and tests every push and pull request. Pushing a `v*` tag attaches the zipped exe to a GitHub
 release.
 
-## Releasing
+### Releasing
 
 1. Bump `<Version>` in `Directory.Build.props` and add a `CHANGELOG.md` entry, in the PR.
 2. After it's merged: `git checkout main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`.

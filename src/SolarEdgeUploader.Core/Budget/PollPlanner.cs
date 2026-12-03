@@ -8,9 +8,11 @@ namespace SolarEdgeUploader.Core.Budget;
 public sealed record PollPlan(DateTimeOffset NextPollUtc, TimeSpan Interval, int CreditsLeft, bool BudgetExhausted, string Reason);
 
 /// <summary>
-/// Spreads the remaining credits of the billing cycle evenly over the polling time left in it (daylight only on
-/// Free), so the allowance lasts the whole cycle whatever the season. Recomputed before every poll, so it adapts
-/// to catch-ups, failed calls and a cycle that started part-way through.
+/// Spreads the remaining credits of the billing cycle evenly over the polling time left in it, so the allowance lasts
+/// the whole cycle whatever the season. On Free (daylight only), polling runs from the end of the first 15-minute
+/// block after sunrise until sunset, plus one final poll after sunset; a credit per day is set aside for that final
+/// poll. Recomputed before every poll, so it adapts to catch-ups, failed calls and a cycle that started part-way
+/// through.
 /// </summary>
 public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge, DaylightWindows daylight)
 {
@@ -36,7 +38,8 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
 
         var pollingTime = PollingTimeBetween(nowUtc, cycleEnd);
         var reserveForRefreshes = budget.CountTokenRefreshes ? (int)Math.Ceiling(pollingTime.TotalHours / 2) : 0;
-        var affordablePolls = Math.Max(1, (left - reserveForRefreshes) / CreditsPerPoll);
+        var reserveForFinalPolls = budget.EffectiveDaylightOnly ? FinalPollsBetween(nowUtc, cycleEnd) * CreditsPerPoll : 0;
+        var affordablePolls = Math.Max(1, (left - reserveForRefreshes - reserveForFinalPolls) / CreditsPerPoll);
         var raw = TimeSpan.FromMinutes(Math.Ceiling(pollingTime.TotalMinutes / affordablePolls));
         var interval = raw < min ? min : raw > max ? max : raw;
 
@@ -49,10 +52,11 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         if (windows.Any(w => w.Contains(candidate)))
             return new PollPlan(candidate, interval, left, false, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
 
-        // Just after a window: one final poll once its last 15-minute block has finished, so that block is fetched complete.
+        // Just after a window: one final poll once the last 15-minute block of the padded daylight period has
+        // finished, so that block is fetched complete.
         if (windows.LastOrDefault(w => w.End <= candidate) is { Length.Ticks: > 0 } ended)
         {
-            var finalPoll = SolarEdge.TelemetryParser.CeilToQuarterHour(ended.End);
+            var finalPoll = budget.EffectiveDaylightOnly ? daylight.FinalPollAfter(ended) : QuarterHour.Ceil(ended.End);
             if (last is { } l && l < finalPoll && nowUtc < finalPoll + max)
                 return new PollPlan(finalPoll > nowUtc ? finalPoll : nowUtc, interval, left, false, "final poll of the daylight period");
         }
@@ -71,6 +75,15 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
                 if (range.Intersect(w) is { } overlap)
                     total += overlap.Length;
         return total;
+    }
+
+    /// <summary>Final polls still to come before <paramref name="until"/>: one per polling window ending after <paramref name="from"/>.</summary>
+    public int FinalPollsBetween(DateTimeOffset from, DateTimeOffset until)
+    {
+        var count = 0;
+        for (var d = daylight.LocalDate(from); daylight.LocalMidnight(d) < until; d = d.AddDays(1))
+            count += daylight.PollingWindows(d, budget.EffectiveDaylightOnly).Count(w => w.End > from && w.End <= until);
+        return count;
     }
 
     /// <summary>The first moment at or after <paramref name="from"/> that falls inside a polling window.</summary>

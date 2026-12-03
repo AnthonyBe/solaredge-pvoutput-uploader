@@ -100,8 +100,12 @@ public static class Commands
         Console.WriteLine(tokens is null
             ? $"SolarEdge access:  {tokenProblem ?? "not authorised; run 'authorize'"}"
             : $"SolarEdge access:  site {tokens.SiteId}, refresh token issued {Local(tokens.RefreshTokenIssuedUtc, zone)} (expires after 14 days unused)");
-        foreach (var w in app.Days.DaylightPeriods(app.Days.LocalDate(now)))
-            Console.WriteLine($"Today's daylight:  {Local(w.Start, zone)} to {Local(w.End, zone)}");
+        var today = app.Days.LocalDate(now);
+        foreach (var w in app.Days.DaylightPeriods(today))
+            Console.WriteLine($"Fetching today:    {Local(w.Start, zone)} to {Local(w.End, zone)} (sunrise/sunset ± padding)");
+        foreach (var w in app.Days.PollingWindows(today, app.Options.Budget.EffectiveDaylightOnly))
+            Console.WriteLine($"Polling today:     {Local(w.Start, zone)} to {Local(w.End, zone)}" +
+                              (app.Options.Budget.EffectiveDaylightOnly ? $", final poll {Local(app.Days.FinalPollAfter(w), zone)}" : ""));
         return 0;
     }
 

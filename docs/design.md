@@ -38,12 +38,27 @@ Before every poll:
 planned  = MonthlyCredits × BudgetFraction
 left     = planned − used this cycle
 window   = polling time from now to the end of the billing cycle
-           (sunrise−30 min → sunset+30 min each day on Free; 24 h on paid tiers unless DaylightOnly)
+           (Free: from the end of the first 15-minute block after sunrise to sunset, each day;
+            paid tiers: 24 h unless DaylightOnly)
 reserve  = window hours / 2        (token refreshes, only if CountTokenRefreshes; off by default)
+         + one poll per day        (the final poll after sunset, DaylightOnly only)
 interval = clamp(window / ((left − reserve) / creditsPerPoll), MinPollMinutes, MaxPollMinutes)
 next     = last poll + interval, moved into the next window if outside one,
-           plus one final poll at the end of each day's window
+           plus one final poll after each day's window
 ```
+
+**Polling window vs fetch window.** With `DaylightOnly`, the service *fetches* from sunrise − `DaylightPaddingMinutes`
+to sunset + padding (so dawn and dusk generation isn't missed), but only *polls* from the end of the first complete
+15-minute block after sunrise until sunset. The reasoning, from a live Sydney log (0.1.3):
+
+- Polls in the padding before sunrise came back empty: the inverter wakes some minutes after sunrise, and SolarEdge
+  returns only complete blocks. The first poll at `ceil15(sunrise) + 15 min` still fetches everything from
+  `floor15(sunrise − padding)`, so starting later loses nothing.
+- Polls in the evening padding found at most a few watt-hours. They're replaced by one **final poll** at
+  `ceil15(sunset + padding)`, when the last block of the fetch window is complete.
+
+That's about 4–5 credits a day back (~140 a month on Free), and the final polls are reserved up front so the last
+one of the cycle is never starved.
 
 Because it's recomputed every time from the ledger, it absorbs catch-ups, failures and seasonal day length without
 any special cases. When `left` can't pay for a poll (or SolarEdge returns "Monthly credit limit reached"), polling stops
@@ -66,6 +81,8 @@ call never makes an already-paid-for inverter range be fetched again.
   block to finish). Once the cursor has reached that point, the window isn't fetched again just for the overlap.
 - After each request the cursor is set to the start of the 15-minute block still in progress; that block is dropped
   and fetched complete next time.
+- Ranges start on a 15-minute boundary, and a range too short to hold one complete block isn't requested at all
+  (0.1.3 spent a credit on a zero-length range when a poll landed exactly on the start of the fetch window).
 - A response that isn't the documented shape (bad JSON, missing device map, a null device) fails the poll; the credit
   is spent but the cursor doesn't move, so the range is fetched again at the next poll.
 
