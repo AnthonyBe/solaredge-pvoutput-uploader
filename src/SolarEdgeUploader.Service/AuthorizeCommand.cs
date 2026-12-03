@@ -68,10 +68,14 @@ public static class AuthorizeCommand
 
         // SolarEdge sends no state/marker back, so a redirect can't be proven to come from this run. Before replacing an
         // existing authorisation with one for a different site, ask.
-        long? currentSite = o.SiteId;
-        try { currentSite ??= app.Tokens.Load()?.SiteId; }
+        long? savedSite = null;
+        try { savedSite = app.Tokens.Load()?.SiteId; }
         catch (ReauthorizationRequiredException) { /* unreadable file: nothing worth keeping */ }
-        if (currentSite is { } existing && existing != siteId && !Confirm($"This approval is for SolarEdge site {siteId}, but site {existing} is configured or already authorised. Save it anyway? [y/N] "))
+        var conflicts = new[] { (Site: o.SiteId, What: "configured (SolarEdge.SiteId)"), (Site: savedSite, What: "already authorised") }
+            .Where(c => c.Site is { } s && s != siteId)
+            .Select(c => $"site {c.Site} is {c.What}")
+            .ToList();
+        if (conflicts.Count > 0 && !Confirm($"This approval is for SolarEdge site {siteId}, but {string.Join(" and ", conflicts)}. Save it anyway? [y/N] "))
         {
             Console.Error.WriteLine("Not saved.");
             return 1;
