@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2026-12-03
+
+- `authorize` no longer rejects SolarEdge's redirect with "That sign-in link is from an earlier attempt".
+  SolarEdge Connect doesn't send the OAuth `state` back, so `authorize` now also sends its marker as `external_id`
+  (which SolarEdge documents as echoed back). It accepts a redirect carrying either, or no marker at all, and still
+  ignores one carrying a different marker (a stale tab).
+
 ## 0.1.1 — 2026-12-03
 
 Fixes from the CodeRabbit review of 0.1.0 (which was never tagged). First release.

@@ -59,9 +59,9 @@ public static class AuthorizeCommand
                 Console.Error.WriteLine(error);
                 return 1;
             }
-            if (returnedState != state)
+            if (OAuthCallback.Check(returnedState, state) == CallbackMatch.Mismatch)
             {
-                Console.Error.WriteLine("The state in the redirect doesn't match this request. Start again.");
+                Console.Error.WriteLine("That redirect is from an earlier attempt. Run 'authorize' again and use the link it opens.");
                 return 1;
             }
         }
@@ -132,11 +132,11 @@ public static class AuthorizeCommand
                 continue;
             }
 
-            // A redirect from an older attempt (e.g. a stale browser tab) carries a different state: ignore it and keep
-            // listening for this run's.
+            // A redirect from an older attempt (e.g. a stale browser tab) carries a different marker: ignore it and keep
+            // listening for this run's. SolarEdge may not echo a marker at all; that's accepted.
             var url = ctx.Request.Url?.ToString();
-            var state = ctx.Request.QueryString["state"];
-            if (state != expectedState)
+            var marker = OAuthCallback.Marker(ctx.Request.QueryString["state"], ctx.Request.QueryString["external_id"]);
+            if (OAuthCallback.Check(marker, expectedState) == CallbackMatch.Mismatch)
             {
                 await RespondAsync(ctx, 400, "That sign-in link is from an earlier attempt. Use the one the console just opened.");
                 Console.WriteLine("Ignored a redirect from an earlier attempt; still waiting...");

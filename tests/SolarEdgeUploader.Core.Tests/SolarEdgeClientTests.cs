@@ -112,13 +112,15 @@ public class OAuthClientTests
         using var dir = new TempDir();
         var (client, _, _, _) = Make(dir, (_, _) => throw new InvalidOperationException());
         Assert.Equal(
-            "https://connect.solaredge.com/authorize?client_id=cid&scope=SITE_DATA%20DEVICE_DATA&redirect_uri=http%3A%2F%2Flocalhost%3A8765%2Fcallback&state=s1",
+            "https://connect.solaredge.com/authorize?client_id=cid&scope=SITE_DATA%20DEVICE_DATA&redirect_uri=http%3A%2F%2Flocalhost%3A8765%2Fcallback&state=s1&external_id=s1",
             client.BuildAuthorizeUrl("s1"));
     }
 
     [Theory]
     [InlineData("http://localhost:8765/callback?code=abc&site_id=2951500&state=xyz", true, "abc", 2951500L, "xyz")]
     [InlineData("code=abc&site_id=7", true, "abc", 7L, null)]
+    [InlineData("http://localhost:8765/callback?site_id=2951500&code=abc&external_id=xyz", true, "abc", 2951500L, "xyz")]
+    [InlineData("http://localhost:8765/callback?code=abc&site_id=1&state=&external_id=xyz", true, "abc", 1L, "xyz")]
     [InlineData("http://localhost:8765/callback?error=access_denied", false, "", 0L, null)]
     [InlineData("http://localhost:8765/callback?code=abc", false, "", 0L, null)]
     [InlineData("", false, "", 0L, null)]
@@ -128,6 +130,14 @@ public class OAuthClientTests
         if (ok) Assert.Equal((code, site, state), (c, s, st));
         else Assert.NotEmpty(error);
     }
+
+    [Theory]
+    [InlineData("s1", CallbackMatch.Matches)]
+    [InlineData(null, CallbackMatch.NotEchoed)]     // SolarEdge's documented callback has no state
+    [InlineData("", CallbackMatch.NotEchoed)]
+    [InlineData("old", CallbackMatch.Mismatch)]     // a stale tab from an earlier attempt
+    public void Returned_marker_is_compared_with_this_run(string? returned, CallbackMatch expected) =>
+        Assert.Equal(expected, OAuthCallback.Check(returned, "s1"));
 
     [Fact]
     public void Token_file_round_trips_through_the_protector()

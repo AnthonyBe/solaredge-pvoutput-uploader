@@ -53,7 +53,10 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
 
     private string LockPath => store.Path + ".lock";
 
-    /// <summary>The URL to open in a browser to approve access. <paramref name="state"/> is echoed back.</summary>
+    /// <summary>
+    /// The URL to open in a browser to approve access. <paramref name="state"/> is sent as both <c>state</c> and
+    /// <c>external_id</c>; SolarEdge documents echoing <c>external_id</c> back on the redirect.
+    /// </summary>
     public string BuildAuthorizeUrl(string state)
     {
         var q = new Dictionary<string, string>
@@ -62,6 +65,7 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
             ["scope"] = options.Scopes,
             ["redirect_uri"] = options.RedirectUri,
             ["state"] = state,
+            ["external_id"] = state,
         };
         return options.AuthorizeUrl + "?" + string.Join('&', q.Select(kv => $"{kv.Key}={Uri.EscapeDataString(kv.Value)}"));
     }
