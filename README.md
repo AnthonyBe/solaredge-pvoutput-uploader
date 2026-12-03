@@ -63,9 +63,11 @@ won't save tokens if it can't, so they're protected before the service is instal
 1. `Stop-Service SolarEdgeUploader`.
 2. Change `DataDirectory` in `uploader.json`. If you set `SOLAREDGE_UPLOADER_DataDirectory` in this shell, update or
    remove it too, because it takes precedence.
-3. `.\SolarEdgeUploader.exe status`: this creates the new folder and locks it to Administrators and SYSTEM before
-   anything is put in it. Check that it shows no "Couldn't restrict" warning.
-4. Copy the old folder's contents into the new one, or run `.\SolarEdgeUploader.exe authorize` to start afresh.
+3. `.\SolarEdgeUploader.exe status` (add `--config <file>` if your config isn't beside the exe): this creates the new
+   folder and locks it to Administrators and SYSTEM before anything is put in it. Check that it shows no
+   "Couldn't restrict" warning.
+4. Copy the old folder's contents into the new one, or run `.\SolarEdgeUploader.exe authorize` (with the same
+   `--config`) to start afresh.
 5. Re-run `.\install-service.ps1`, with the same `-ConfigPath` if you used one when installing. It re-secures
    everything in the folder, checks for the tokens, updates the pinned folder and restarts the service.
 
