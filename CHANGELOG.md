@@ -60,7 +60,7 @@ Fixes from the CodeRabbit review of 0.1.0 (which was never tagged). First releas
   locked down.
 - Fatal errors are reported to the Service Control Manager as a non-zero exit code, and the installer sets the
   failure-actions flag, so restart-on-failure really applies.
-- The installer always passes `--config` and carries a `SOLAREDGE_UPLOADER_DataDirectory` override into the service.
+- The installer always passes `--config` and pins the resolved data folder in the service's environment.
 
 ### Third review round
 - A neighbouring date's midnight sun no longer turns a date's night into daylight; `DaylightPaddingMinutes` must be

@@ -9,7 +9,7 @@
   The config file and the data folder (tokens, credit ledger, fetched data) are locked down to Administrators and
   SYSTEM only: any other access entries are removed and inheritance is turned off. The paths used are the ones the
   app itself will use, including SOLAREDGE_UPLOADER_CONFIG and SOLAREDGE_UPLOADER_DataDirectory overrides, and the
-  service is installed with that config (--config) and that data folder (service environment).
+  service is always installed with that config (--config) and that data folder (service environment).
 .EXAMPLE
   .\install-service.ps1
 .EXAMPLE
@@ -94,17 +94,13 @@ if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
 }
 Invoke-Native 'Setting delayed automatic start' { sc.exe config $ServiceName start= delayed-auto }
 
-# The service doesn't inherit this shell's environment. If the data folder came from SOLAREDGE_UPLOADER_DataDirectory,
-# give the service the same value so it finds the tokens checked above; otherwise remove any old value.
+# Pin the data folder for the service to exactly the one validated, locked down and checked for tokens above. The
+# service doesn't inherit this shell's environment, and a machine-wide variable could otherwise point it elsewhere.
 $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
 $serviceEnv = @((Get-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction SilentlyContinue).Environment |
     Where-Object { $_ -and $_ -notlike 'SOLAREDGE_UPLOADER_DataDirectory=*' })
-if ($env:SOLAREDGE_UPLOADER_DataDirectory) { $serviceEnv += "SOLAREDGE_UPLOADER_DataDirectory=$dataDir" }
-if ($serviceEnv.Count -gt 0) {
-    Set-ItemProperty -LiteralPath $serviceKey -Name Environment -Type MultiString -Value ([string[]]$serviceEnv)
-} else {
-    Remove-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction SilentlyContinue
-}
+$serviceEnv += "SOLAREDGE_UPLOADER_DataDirectory=$([System.IO.Path]::GetFullPath($dataDir))"
+Set-ItemProperty -LiteralPath $serviceKey -Name Environment -Type MultiString -Value ([string[]]$serviceEnv)
 # Restart automatically after a crash: 1 min, 1 min, 5 min; reset the count after a day. The failure flag makes a stop
 # with a non-zero exit code (the app's fatal-error path) count as a failure too, not just a crash.
 Invoke-Native 'Setting restart-on-failure' { sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/300000 }

@@ -53,8 +53,8 @@ It ships as one self-contained `SolarEdgeUploader.exe`, so there's no .NET runti
 Administrators and SYSTEM only, using the same config and data paths the app uses (including the
 `SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It stops if any step fails, refuses to
 install before `authorize` has been run, and installs a delayed-auto-start service with restart-on-failure. Pass
-`-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config`, and
-a `SOLAREDGE_UPLOADER_DataDirectory` override is copied into the service's environment. The app also locks the data
+`-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config` and with
+the resolved data folder pinned in its environment. The app also locks the data
 folder down itself (owner Administrators, access Administrators and SYSTEM) when it's run elevated, and `authorize`
 won't save tokens if it can't, so they're protected before the service is installed.
 
