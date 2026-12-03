@@ -1,0 +1,59 @@
+{
+  "inverters": {
+    "7E1234B5-67": {
+      "power": {
+        "period": { "from": "2026-12-02T23:00:00Z", "to": "2026-12-02T23:45:00Z" },
+        "unit": "W",
+        "resolution": "QUARTER_HOUR",
+        "values": [
+          { "timestamp": "2026-12-02T23:00:00Z", "value": 4000.0 },
+          { "timestamp": "2026-12-02T23:15:00Z", "value": 4400.0 },
+          { "timestamp": "2026-12-02T23:30:00Z", "value": 4800.0 }
+        ]
+      },
+      "energy": {
+        "period": { "from": "2026-12-02T23:00:00Z", "to": "2026-12-02T23:45:00Z" },
+        "unit": "WH",
+        "resolution": "QUARTER_HOUR",
+        "values": [
+          { "timestamp": "2026-12-02T23:00:00Z", "value": 1000.0 },
+          { "timestamp": "2026-12-02T23:15:00Z", "value": 1100.0 },
+          { "timestamp": "2026-12-02T23:30:00Z", "value": 1200.0 }
+        ]
+      },
+      "voltage": {
+        "period": { "from": "2026-12-02T23:00:00Z", "to": "2026-12-02T23:45:00Z" },
+        "unit": "V",
+        "resolution": "QUARTER_HOUR",
+        "values": [
+          { "timestamp": "2026-12-02T23:15:00Z", "value": 240.0 },
+          { "timestamp": "2026-12-02T23:30:00Z", "value": 242.0 },
+          { "timestamp": "2026-12-02T23:45:00Z", "value": 244.0 }
+        ]
+      }
+    },
+    "7E1234B5-68": {
+      "power": {
+        "unit": "KW",
+        "values": [
+          { "timestamp": "2026-12-02T23:00:00Z", "value": 2.0 },
+          { "timestamp": "2026-12-02T23:15:00Z", "value": null },
+          { "timestamp": "2026-12-02T23:30:00Z", "value": 2.4 }
+        ]
+      },
+      "energy": {
+        "unit": "KWH",
+        "values": [
+          { "timestamp": "2026-12-02T23:00:00Z", "value": 0.5 },
+          { "timestamp": "2026-12-02T23:30:00Z", "value": 0.6 }
+        ]
+      },
+      "voltage": {
+        "unit": "V",
+        "values": [
+          { "timestamp": "2026-12-02T23:15:00Z", "value": 238.0 }
+        ]
+      }
+    }
+  }
+}

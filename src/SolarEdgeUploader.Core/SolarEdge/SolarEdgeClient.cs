@@ -1,0 +1,170 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using Microsoft.Extensions.Logging;
+using SolarEdgeUploader.Core.Budget;
+using SolarEdgeUploader.Core.Config;
+using SolarEdgeUploader.Core.Time;
+
+namespace SolarEdgeUploader.Core.SolarEdge;
+
+/// <summary>SolarEdge returned "Monthly credit limit reached". Retrying won't help until the cycle resets.</summary>
+public sealed class CreditLimitReachedException(string message) : Exception(message);
+
+/// <summary>A SolarEdge API call failed.</summary>
+public sealed class SolarEdgeApiException(HttpStatusCode? status, string message) : Exception(message)
+{
+    public HttpStatusCode? Status { get; } = status;
+}
+
+public interface ISolarEdgeApi
+{
+    /// <summary>QUARTER_HOUR inverter telemetry (all inverters, or the given serials) for a range of at most 12 hours.</summary>
+    Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct);
+
+    /// <summary>QUARTER_HOUR meter telemetry for a range of at most 12 hours.</summary>
+    Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct);
+}
+
+/// <summary>
+/// SolarEdge ONE Basic Monitoring API (v2). Every successful call costs one credit and is recorded in the ledger;
+/// failed calls are free. Calls are paced under the tier's calls-per-minute ceiling.
+/// </summary>
+public sealed class SolarEdgeClient(
+    HttpClient http,
+    SolarEdgeOptions options,
+    OAuthClient oauth,
+    CreditLedger ledger,
+    CallsPerMinuteLimiter limiter,
+    TimeProvider time,
+    ILogger logger) : ISolarEdgeApi
+{
+    public Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct) =>
+        GetAsync(serials.Count == 0
+            ? "inverters/telemetry"
+            : $"inverters/{string.Join(',', serials.Select(Uri.EscapeDataString))}/telemetry", range, ct);
+
+    public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) => GetAsync("meters/telemetry", range, ct);
+
+    private async Task<string> GetAsync(string path, TimeWindow range, CancellationToken ct)
+    {
+        var refreshedFor401 = false;
+        var retriedFor429 = false;
+        while (true)
+        {
+            var (token, siteId) = await oauth.GetAccessTokenAsync(forceRefresh: false, ct);
+            var site = options.SiteId ?? siteId;
+            var url = $"{options.ApiBaseUrl.TrimEnd('/')}/sites/{site}/{path}?from={Format(range.Start)}&to={Format(range.End)}&resolution=QUARTER_HOUR";
+
+            await limiter.WaitAsync(ct);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            HttpResponseMessage resp;
+            try
+            {
+                resp = await http.SendAsync(request, ct);
+            }
+            catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
+            {
+                throw new SolarEdgeApiException(null, $"SolarEdge {path}: {e.Message}");
+            }
+
+            using (resp)
+            {
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    ledger.RecordCall();
+                    logger.LogInformation("SolarEdge {Path} {From:u} → {To:u}: {Bytes} bytes (credits used this cycle: {Used})",
+                        path, range.Start, range.End, body.Length, ledger.Used);
+                    return body;
+                }
+
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && !refreshedFor401)
+                {
+                    refreshedFor401 = true;
+                    await oauth.GetAccessTokenAsync(forceRefresh: true, ct);
+                    continue;
+                }
+
+                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    // Docs: remaining-minute 0 = per-minute rate limit (wait, retry); > 0 = monthly credit limit (stop).
+                    var remaining = Header(resp, "x-ratelimit-remaining-minute");
+                    var isCreditLimit = (remaining is { } r && int.TryParse(r, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0)
+                                        || body.Contains("credit limit", StringComparison.OrdinalIgnoreCase);
+                    if (isCreditLimit)
+                    {
+                        ledger.MarkLimitReached();
+                        throw new CreditLimitReachedException("SolarEdge: monthly credit limit reached. Polling stops until the billing cycle resets.");
+                    }
+                    if (!retriedFor429)
+                    {
+                        retriedFor429 = true;
+                        var wait = RetryAfter(resp) ?? UntilNextMinute();
+                        logger.LogWarning("SolarEdge per-minute rate limit hit; retrying in {Seconds:F0}s", wait.TotalSeconds);
+                        await Task.Delay(wait, time, ct);
+                        continue;
+                    }
+                }
+
+                throw new SolarEdgeApiException(resp.StatusCode, $"SolarEdge {path} returned {(int)resp.StatusCode}: {Truncate(body)}");
+            }
+        }
+    }
+
+    private TimeSpan UntilNextMinute()
+    {
+        var now = time.GetUtcNow();
+        return TimeSpan.FromSeconds(60 - now.Second + 1);
+    }
+
+    private static TimeSpan? RetryAfter(HttpResponseMessage resp)
+    {
+        if (resp.Headers.RetryAfter?.Delta is { } delta) return delta + TimeSpan.FromSeconds(1);
+        return null;
+    }
+
+    private static string? Header(HttpResponseMessage resp, string name) =>
+        resp.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault() : null;
+
+    internal static string Format(DateTimeOffset t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    private static string Truncate(string s) => s.Length <= 300 ? s : s[..300] + "…";
+}
+
+/// <summary>
+/// Keeps calls under a share of the tier's per-minute ceiling. SolarEdge uses fixed clock-minute windows, shared by
+/// every app on the developer account, so this leaves headroom (70% by default, as SolarEdge recommends).
+/// </summary>
+public sealed class CallsPerMinuteLimiter(int callsPerMinute, TimeProvider time, double share = 0.7) : IDisposable
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly int _allowed = Math.Max(1, (int)Math.Floor(callsPerMinute * share));
+    private long _minute = -1;
+    private int _count;
+
+    public void Dispose() => _gate.Dispose();
+
+    public async Task WaitAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            while (true)
+            {
+                var now = time.GetUtcNow();
+                var minute = now.ToUnixTimeSeconds() / 60;
+                if (minute != _minute) { _minute = minute; _count = 0; }
+                if (_count < _allowed) { _count++; return; }
+                await Task.Delay(TimeSpan.FromSeconds(60 - now.Second) + TimeSpan.FromMilliseconds(250), time, ct);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+}

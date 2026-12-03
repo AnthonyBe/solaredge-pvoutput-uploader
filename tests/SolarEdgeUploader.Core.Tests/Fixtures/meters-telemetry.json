@@ -1,0 +1,26 @@
+{
+  "period": { "from": "2026-12-03T10:00:00+11:00", "to": "2026-12-03T10:30:00+11:00" },
+  "resolution": "QUARTER_HOUR",
+  "meters": {
+    "M-CONS-001": {
+      "consumptionEnergy": {
+        "unit": "WH",
+        "values": [
+          { "timestamp": "2026-12-03T10:00:00+11:00", "value": 300 },
+          { "timestamp": "2026-12-03T10:15:00+11:00", "value": 450 }
+        ]
+      },
+      "consumptionPower": {
+        "unit": "W",
+        "values": [
+          { "timestamp": "2026-12-03T10:00:00+11:00", "value": 1200 },
+          { "timestamp": "2026-12-03T10:15:00+11:00", "value": 1800 }
+        ]
+      },
+      "exportEnergy": {
+        "unit": "WH",
+        "values": [ { "timestamp": "2026-12-03T10:00:00+11:00", "value": 999 } ]
+      }
+    }
+  }
+}

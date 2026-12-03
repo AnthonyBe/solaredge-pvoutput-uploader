@@ -1,2 +1,154 @@
 # solaredge-pvoutput-uploader
-A .NET integration service that pulls data from SolarEdge using API v2 and OAuth to upload into PVOutput. This was built after the PVOutput auto upload stopped working when SolarEdge turned off API v1.
+
+A Windows service that reads your SolarEdge inverter through the **SolarEdge ONE Monitoring API (v2)** and uploads live
+generation to [PVOutput.org](https://pvoutput.org). It replaces PVOutput's built-in SolarEdge Auto Uploader, which
+stopped working when SolarEdge switched off the v1 API (and its site API keys) in November 2026.
+
+It ships as one self-contained `SolarEdgeUploader.exe`, so there's no .NET runtime to install.
+
+- **Built for the Free tier.** SolarEdge's Free plan gives 2,000 credits a month (one per call) and 10 calls a minute.
+  The service spreads the month's credits over the daylight hours left in the billing cycle. In a Sydney summer that's
+  a poll about every 18–20 minutes, and every 15 minutes in winter. It doesn't call SolarEdge at night.
+- **One credit per poll.** Each poll fetches all the 15-minute data since the last one in a single
+  `inverters/telemetry` call (up to 12 hours), so a slower poll doesn't lose detail. Gaps from downtime are filled
+  automatically, back as far as PVOutput accepts (14 days, or 90 with a donation).
+- **Lines up with 5-minute systems.** SolarEdge only gives 15-minute data. Each 15-minute block is written into its
+  three 5-minute slots, with the daily energy total interpolated, so it sits cleanly next to other 5-minute uploaders.
+  The old auto uploader's warning about dropping your status interval to 15 minutes no longer applies.
+- **Plays well with other uploaders.** By default only generation (v1 energy, v2 power) is sent, so consumption,
+  voltage, temperature and v7–v12 from another source (for example a Tesla Powerwall service) are left alone.
+- **Paid tiers supported.** Set `Budget.Tier` and the service uses the extra credits: polling every 15 minutes around
+  the clock, optional consumption from the site's meters, faster catch-up.
+
+## What you need
+
+1. **The site owner's mySolarEdge login.** Only the owner can approve API access. If your installer still owns the
+   site, ask them to make you the owner.
+2. **A SolarEdge developer account and a Site Access app** (free):
+   1. Sign in at [developer.solaredge.com](https://developer.solaredge.com) with your mySolarEdge login and fill in the
+      developer profile. The Free tier is set up automatically.
+   2. **Create Application** → Service: *Monitoring API* → Access type: **Site Access**.
+   3. Origin URL `http://localhost:8765`, Redirect URI **`http://localhost:8765/callback`**, scopes **SITE_DATA** and
+      **DEVICE_DATA**.
+   4. Copy the **Client ID** and **Client Secret** (the secret is only shown once).
+3. **PVOutput API access:** PVOutput → Settings → API Access *Enabled* → note your **API key** and **System Id**.
+4. In PVOutput's System Editor, set the old SolarEdge Automatic Upload device to *None*.
+
+## Install
+
+1. Download `SolarEdgeUploader-<version>-win-x64.zip` from [Releases](../../releases) and unzip it, e.g. to
+   `C:\Program Files\SolarEdgeUploader`.
+2. Copy `uploader.sample.json` to `uploader.json` and fill in your values (see [Configuration](#configuration)).
+3. In an **elevated** PowerShell in that folder:
+   ```powershell
+   .\SolarEdgeUploader.exe validate     # checks the config
+   .\SolarEdgeUploader.exe authorize    # opens SolarEdge sign-in; approve access to your site
+   .\SolarEdgeUploader.exe test         # checks PVOutput, reads the last 2 hours from SolarEdge (1 credit), uploads nothing
+   .\install-service.ps1                # installs and starts the service
+   ```
+   `authorize` listens on the Redirect URI for SolarEdge's reply. If that doesn't work (say, the port is taken), copy
+   the address your browser ends up on and paste it when asked.
+
+`install-service.ps1` restricts `uploader.json` and the data folder to Administrators and SYSTEM, installs a
+delayed-auto-start service with restart-on-failure, and starts it.
+
+To remove it: `.\uninstall-service.ps1`. Config, tokens and data are left in place.
+
+## Configuration
+
+`uploader.json` is read from beside the exe, or from `--config <file>` or the `SOLAREDGE_UPLOADER_CONFIG` environment
+variable. Any setting can be overridden with an environment variable named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for
+example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after editing.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `SolarEdge.ClientId` / `ClientSecret` | — | From your Site Access app. Required. |
+| `SolarEdge.RedirectUri` | `http://localhost:8765/callback` | Must match the app exactly. |
+| `SolarEdge.SiteId` | from `authorize` | Only needed to override the approved site. |
+| `SolarEdge.InverterSerials` | all | Sum only these inverters, e.g. `["7E1234B5-67"]`. |
+| `SolarEdge.UploadConsumption` | `false` | Also read the meters and send v3/v4. Costs a second credit per poll. Leave off if something else already sends consumption. |
+| `SolarEdge.UploadVoltage` | `false` | Send inverter AC voltage as v6. Leave off if something else already sends voltage. |
+| `PvOutput.ApiKey` / `SystemId` | — | Required. |
+| `PvOutput.StatusIntervalMinutes` | `5` | Must match your PVOutput system: 5 or 15. |
+| `PvOutput.DonationMode` | `false` | Donation accounts: 100 statuses per batch and 90 days of history. |
+| `PvOutput.MaxRequestsPerHour` | `20` | PVOutput allows 60/hour per API key (300 with a donation), shared with any other uploader using the key. |
+| `PvOutput.DryRun` | `false` | Log what would be sent, send nothing. |
+| `Budget.Tier` | `Free` | `Free`, `BusinessStarter`, `BusinessGrowth`, `BusinessPro`, or `Custom`. |
+| `Budget.MonthlyCredits` / `CallsPerMinute` | tier's | Override the tier's limits (required for `Custom`). |
+| `Budget.BillingCycleDay` | `1` | Day of the month your credits reset (see Usage in the developer console). |
+| `Budget.BudgetFraction` | `0.85` | Share of the monthly credits to plan for. The rest is headroom for your own testing. |
+| `Budget.MinPollMinutes` / `MaxPollMinutes` | `15` / `120` | Bounds on the poll interval. |
+| `Budget.DaylightOnly` | Free: on, paid: off | Only schedule polls between sunrise and just after sunset. Night-time data is never requested either way. |
+| `Budget.CountTokenRefreshes` | `true` | Assume a token refresh (every 2 hours while polling) costs a credit. SolarEdge doesn't say; if refreshes don't show in the console's Usage tab, set this to `false`. |
+| `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
+| `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. |
+| `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). |
+| `Location.DaylightPaddingMinutes` | `30` | Fetch from this long before sunrise to this long after sunset. |
+| `TimeZone` | PC's | The site's zone, IANA or Windows id, e.g. `Australia/Sydney`. |
+| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit ledger, fetched data, sent log. |
+| `LogDirectory` | `<DataDirectory>\logs` | |
+
+### Free-tier credit maths
+
+| | Credits |
+|---|---|
+| Monthly allowance (Free) | 2,000 |
+| Planned (`BudgetFraction` 0.85) | 1,700 |
+| Sydney summer: ~15 h polling window × 31 days, token refresh every 2 h | ~230 |
+| Left for polls → one every ~18–20 minutes | ~1,470 |
+
+Winter days are shorter, so the same credits allow the 15-minute minimum. The service re-plans before every poll from
+what's actually been used, so a catch-up after downtime just slows polling a little for the rest of the cycle.
+
+The SolarEdge API doesn't report how many credits you've used, so the service keeps its own count. If other apps use
+the same developer account, lower `BudgetFraction`. If SolarEdge says the monthly limit is reached, the service stops
+calling until the next cycle but still refreshes the token weekly so the authorisation doesn't lapse.
+
+## Commands
+
+```
+SolarEdgeUploader.exe                 run (as the service, or in a console window for testing)
+SolarEdgeUploader.exe authorize       approve access to your SolarEdge site (once; again if it ever lapses)
+SolarEdgeUploader.exe validate        check uploader.json and exit
+SolarEdgeUploader.exe test            PVOutput check + one SolarEdge read (1 credit); uploads nothing
+SolarEdgeUploader.exe test --no-solaredge   PVOutput check only
+SolarEdgeUploader.exe status          credits used, next poll, how far data has been fetched
+```
+
+## Logs and data
+
+- `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as `<<<`.
+- Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
+- `<DataDirectory>\tokens.dat`: SolarEdge tokens, encrypted with Windows DPAPI (machine scope).
+- `credits.json`, `coverage.json`, `buckets\`, `sent.json`: credit ledger, fetch progress, fetched 15-minute data,
+  and what's been sent to PVOutput.
+
+## SolarEdge authorisation
+
+SolarEdge's homeowner access is OAuth only; there's no long-lived API key. Access tokens last 2 hours. Every refresh
+returns a new refresh token, and a refresh token expires after 14 days without use. The service saves each new token
+before using it and refreshes at least weekly. If the authorisation is ever lost (for example the PC was off for more
+than two weeks), the log says so; run `authorize` again.
+
+## How it works
+
+See [docs/design.md](docs/design.md).
+
+## Building
+
+```
+dotnet test
+dotnet publish src/SolarEdgeUploader.Service -c Release -r win-x64 -o publish
+```
+
+GitHub Actions builds and tests every push and pull request. Pushing a `v*` tag attaches the zipped exe to a GitHub
+release.
+
+## Releasing
+
+1. Bump `<Version>` in `Directory.Build.props` and add a `CHANGELOG.md` entry, in the PR.
+2. After it's merged: `git checkout main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE). Not affiliated with SolarEdge or PVOutput.

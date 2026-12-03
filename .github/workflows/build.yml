@@ -1,0 +1,59 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Test
+        run: dotnet test -c Release --nologo
+
+      - name: Publish self-contained exe
+        run: dotnet publish src/SolarEdgeUploader.Service -c Release -r win-x64 -o publish --nologo
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          Copy-Item README.md, LICENSE, CHANGELOG.md publish/
+          Compress-Archive -Path publish/* -DestinationPath "SolarEdgeUploader-$version-win-x64.zip"
+          "ZIP=SolarEdgeUploader-$version-win-x64.zip" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SolarEdgeUploader-win-x64
+          path: ${{ env.ZIP }}
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # attach the zip to the GitHub release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SolarEdgeUploader-win-x64
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: SolarEdgeUploader-*-win-x64.zip
+          generate_release_notes: true
