@@ -34,15 +34,28 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
         return new DateTimeOffset(local, zone.GetUtcOffset(local)).ToUniversalTime();
     }
 
-    /// <summary>Sunrise minus padding to sunset plus padding, clipped to the local day. Null if the sun never rises.</summary>
+    /// <summary>
+    /// Sunrise minus padding to sunset plus padding, clipped to the local day. Null if the sun never rises.
+    /// </summary>
+    /// <remarks>
+    /// The solar calculation is keyed by calendar date at the site's longitude, which can be a day out from the
+    /// civil date where the time zone is far from the longitude (e.g. UTC+14 at 157°W). So the neighbouring dates'
+    /// sun times are checked too, and whichever daylight period overlaps this local day most is used.
+    /// </remarks>
     public TimeWindow? Daylight(DateOnly date)
     {
         var day = LocalDay(date);
-        var sun = SunCalculator.Calculate(date, location.Latitude, location.Longitude);
-        if (sun.IsAlwaysUp) return day;
-        if (sun.Sunrise is not { } rise || sun.Sunset is not { } set) return null;
         var pad = TimeSpan.FromMinutes(location.DaylightPaddingMinutes);
-        return new TimeWindow(rise - pad, set + pad).Intersect(day);
+        TimeWindow? best = null;
+        for (var offset = -1; offset <= 1; offset++)
+        {
+            var sun = SunCalculator.Calculate(date.AddDays(offset), location.Latitude, location.Longitude);
+            if (sun.IsAlwaysUp && offset == 0) return day;
+            if (sun.Sunrise is not { } rise || sun.Sunset is not { } set) continue;
+            if (new TimeWindow(rise - pad, set + pad).Intersect(day) is { } overlap && (best is null || overlap.Length > best.Value.Length))
+                best = overlap;
+        }
+        return best;
     }
 
     /// <summary>The window in which polls are scheduled on a date: daylight, or the whole day.</summary>

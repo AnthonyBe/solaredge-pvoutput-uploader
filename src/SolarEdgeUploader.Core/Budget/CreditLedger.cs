@@ -33,6 +33,7 @@ public static class BillingCycle
 public sealed class CreditLedger
 {
     private readonly string _path;
+    private readonly string _lockPath;
     private readonly int _cycleDay;
     private readonly Lock _gate = new();
     private LedgerState _state;
@@ -40,64 +41,80 @@ public sealed class CreditLedger
     public CreditLedger(string path, int cycleDay, DateOnly today)
     {
         _path = path;
+        _lockPath = path + ".lock";
         _cycleDay = cycleDay;
-        _state = JsonFile.Read<LedgerState>(path) ?? new LedgerState { CycleStart = BillingCycle.StartFor(today, cycleDay) };
+        using (FileLock.Acquire(_lockPath))
+            _state = JsonFile.Read<LedgerState>(path) ?? new LedgerState { CycleStart = BillingCycle.StartFor(today, cycleDay) };
         Roll(today);
     }
 
     public DateOnly CycleStart { get { lock (_gate) return _state.CycleStart; } }
     public DateOnly NextCycleStart => BillingCycle.NextStart(CycleStart, _cycleDay);
-    public int Used { get { lock (_gate) { Reload(); return _state.Used; } } }
-    public int TokenRefreshes { get { lock (_gate) return _state.TokenRefreshes; } }
-    public DateTimeOffset? LastPollUtc { get { lock (_gate) return _state.LastPollUtc; } }
+    public int Used => Read(s => s.Used);
+    public int TokenRefreshes => Read(s => s.TokenRefreshes);
+    public DateTimeOffset? LastPollUtc => Read(s => s.LastPollUtc);
 
     /// <summary>SolarEdge returned "Monthly credit limit reached" this cycle.</summary>
-    public bool LimitReached { get { lock (_gate) { Reload(); return _state.LimitReached; } } }
+    public bool LimitReached => Read(s => s.LimitReached);
 
-    /// <summary>Starts a new cycle (resetting counts) if <paramref name="today"/> is past the current one.</summary>
+    /// <summary>
+    /// Starts a new cycle (resetting counts) if <paramref name="today"/> is past the current one. If another process
+    /// (e.g. the <c>test</c> command) has already started that cycle on disk, its counts are kept.
+    /// </summary>
     public void Roll(DateOnly today)
     {
+        var start = BillingCycle.StartFor(today, _cycleDay);
         lock (_gate)
         {
-            var start = BillingCycle.StartFor(today, _cycleDay);
-            if (start == _state.CycleStart) return;
-            _state = new LedgerState { CycleStart = start, LastPollUtc = _state.LastPollUtc };
-            Save();
-        }
-    }
-
-    public void RecordCall(int credits = 1)
-    {
-        lock (_gate) { Reload(); _state.Used += credits; Save(); }
-    }
-
-    public void RecordTokenRefresh(bool countsAsCredit)
-    {
-        lock (_gate)
-        {
+            using var _ = FileLock.Acquire(_lockPath);
             Reload();
-            _state.TokenRefreshes++;
-            if (countsAsCredit) _state.Used++;
-            Save();
+            if (_state.CycleStart >= start && File.Exists(_path)) return;
+            _state = _state.CycleStart >= start ? _state : new LedgerState { CycleStart = start, LastPollUtc = _state.LastPollUtc };
+            JsonFile.Write(_path, _state);
         }
     }
 
-    public void RecordPoll(DateTimeOffset utc)
+    public void RecordCall(int credits = 1) => Update(s => { s.Used += credits; return s; });
+
+    public void RecordTokenRefresh(bool countsAsCredit) => Update(s =>
     {
-        lock (_gate) { Reload(); _state.LastPollUtc = utc; Save(); }
+        s.TokenRefreshes++;
+        if (countsAsCredit) s.Used++;
+        return s;
+    });
+
+    public void RecordPoll(DateTimeOffset utc) => Update(s => { s.LastPollUtc = utc; return s; });
+
+    public void MarkLimitReached() => Update(s => { s.LimitReached = true; return s; });
+
+    private T Read<T>(Func<LedgerState, T> get)
+    {
+        lock (_gate)
+        {
+            using (FileLock.Acquire(_lockPath)) Reload();
+            return get(_state);
+        }
     }
 
-    public void MarkLimitReached()
+    /// <summary>
+    /// One read-change-save, under a cross-process file lock, so the service and a command run at the same time
+    /// can't lose each other's increments.
+    /// </summary>
+    private void Update(Func<LedgerState, LedgerState> change)
     {
-        lock (_gate) { Reload(); _state.LimitReached = true; Save(); }
+        lock (_gate)
+        {
+            using var _ = FileLock.Acquire(_lockPath);
+            Reload();
+            _state = change(_state);
+            JsonFile.Write(_path, _state);
+        }
     }
 
-    private void Save() => JsonFile.Write(_path, _state);
-
-    /// <summary>Picks up credits recorded by another process (e.g. the <c>test</c> command while the service runs).</summary>
+    /// <summary>Adopts the on-disk state when it's for the same or a later cycle (another process may have written it).</summary>
     private void Reload()
     {
-        if (JsonFile.Read<LedgerState>(_path) is { } onDisk && onDisk.CycleStart == _state.CycleStart) _state = onDisk;
+        if (JsonFile.Read<LedgerState>(_path) is { } onDisk && onDisk.CycleStart >= _state.CycleStart) _state = onDisk;
     }
 
     private sealed class LedgerState

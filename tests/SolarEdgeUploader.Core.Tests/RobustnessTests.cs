@@ -1,0 +1,462 @@
+using System.Globalization;
+using System.Net;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using SolarEdgeUploader.Core.Budget;
+using SolarEdgeUploader.Core.Config;
+using SolarEdgeUploader.Core.Data;
+using SolarEdgeUploader.Core.Engine;
+using SolarEdgeUploader.Core.SolarEdge;
+using SolarEdgeUploader.Core.Time;
+using SolarEdgeUploader.Core.Upload;
+using static SolarEdgeUploader.Core.Tests.TestSupport;
+
+namespace SolarEdgeUploader.Core.Tests;
+
+/// <summary>Failure handling, concurrency and edge cases (from the review of 0.1.0).</summary>
+public class LedgerConcurrencyTests
+{
+    [Fact]
+    public void A_cycle_already_started_by_another_process_is_not_reset()
+    {
+        using var dir = new TempDir();
+        var service = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 31));   // still on December
+        var testCommand = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2027, 1, 1));  // starts January
+        testCommand.RecordCall();
+
+        service.Roll(new DateOnly(2027, 1, 1));
+
+        Assert.Equal(new DateOnly(2027, 1, 1), service.CycleStart);
+        Assert.Equal(1, service.Used);
+    }
+
+    [Fact]
+    public async Task Concurrent_ledgers_on_the_same_file_never_lose_an_increment()
+    {
+        using var dir = new TempDir();
+        var a = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 3));
+        var b = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 3));
+
+        await Task.WhenAll(
+            Task.Run(() => { for (var i = 0; i < 50; i++) a.RecordCall(); }),
+            Task.Run(() => { for (var i = 0; i < 50; i++) b.RecordCall(); }));
+
+        Assert.Equal(100, a.Used);
+        Assert.Equal(100, b.Used);
+    }
+}
+
+public class ValidationTests
+{
+    private static List<string> Errors(Action<UploaderOptions> change)
+    {
+        var o = ValidOptions(Path.GetTempPath());
+        change(o);
+        return o.Validate().ToList();
+    }
+
+    [Fact]
+    public void A_call_cap_of_one_is_fine_for_generation_but_not_with_consumption()
+    {
+        Assert.Empty(Errors(o => o.Budget.MaxCallsPerPoll = 1));
+        Assert.Contains(Errors(o => { o.Budget.MaxCallsPerPoll = 1; o.SolarEdge.UploadConsumption = true; }),
+            e => e.Contains("MaxCallsPerPoll", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(-30, true)]
+    [InlineData(0, false)]
+    [InlineData(120, false)]
+    [InlineData(706, true)]
+    public void Overlap_must_be_between_0_and_120_minutes(int minutes, bool invalid) =>
+        Assert.Equal(invalid, Errors(o => o.Budget.OverlapMinutes = minutes).Any(e => e.Contains("OverlapMinutes", StringComparison.Ordinal)));
+
+    [Fact]
+    public void Credential_bearing_urls_must_be_https()
+    {
+        var errors = string.Join('\n', Errors(o =>
+        {
+            o.SolarEdge.ApiBaseUrl = "http://monitoringapi.solaredge.com/v2";
+            o.SolarEdge.AuthorizeUrl = "http://connect.solaredge.com/authorize";
+            o.PvOutput.ServiceUrl = "http://pvoutput.org";
+        }));
+        Assert.Contains("ApiBaseUrl", errors, StringComparison.Ordinal);
+        Assert.Contains("AuthorizeUrl", errors, StringComparison.Ordinal);
+        Assert.Contains("ServiceUrl", errors, StringComparison.Ordinal);
+        Assert.Empty(Errors(o => o.SolarEdge.RedirectUri = "http://localhost:8765/callback"));   // loopback redirect is fine
+    }
+
+    [Fact]
+    public async Task Pvoutput_client_refuses_to_send_the_key_over_http()
+    {
+        var handler = new FakeHandler((_, _) => throw new InvalidOperationException("must not be called"));
+        var client = new PvOutputClient(new HttpClient(handler), new PvOutputOptions { ApiKey = "k", SystemId = 1, ServiceUrl = "http://pvoutput.org" });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetSystemAsync(CancellationToken.None));
+        Assert.Empty(handler.Requests);
+    }
+}
+
+public class CultureTests
+{
+    [Fact]
+    public void Status_keys_and_bucket_files_are_gregorian_on_a_thai_locale_pc()
+    {
+        var saved = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("th-TH");
+        try
+        {
+            var status = new Status(new DateOnly(2026, 12, 3), new TimeOnly(10, 5), 100, 1000, null, null, null);
+            Assert.Equal("20261203,10:05", status.Key);
+            Assert.StartsWith("20261203,10:05,", status.ToBatchEntry(), StringComparison.Ordinal);
+
+            using var dir = new TempDir();
+            var store = new BucketStore(dir.Path, SydneyDays);
+            store.Merge([new Bucket { StartUtc = Local(2026, 12, 3, 10), EnergyWh = 1 }]);
+            Assert.True(File.Exists(dir.File("buckets-2026-12-03.json")));
+            Assert.Equal([new DateOnly(2026, 12, 3)], store.StoredDates());
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
+    }
+}
+
+public class DaylightEdgeTests
+{
+    [Fact]
+    public void A_zone_far_east_of_its_longitude_still_gets_its_daylight()
+    {
+        // Kiritimati: UTC+14 at 157°W, so the local date is a day ahead of the solar date.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Pacific/Kiritimati");
+        var days = new DaylightWindows(new LocationOptions { Latitude = 1.87, Longitude = -157.4, DaylightPaddingMinutes = 30 }, zone);
+
+        var w = days.Daylight(new DateOnly(2026, 12, 3));
+
+        Assert.NotNull(w);
+        Assert.InRange(w.Value.Length, TimeSpan.FromHours(12.5), TimeSpan.FromHours(13.5));
+        var localStart = TimeZoneInfo.ConvertTime(w.Value.Start, zone);
+        Assert.InRange(localStart.Hour, 5, 7);
+    }
+}
+
+public class CoverageEdgeTests
+{
+    private static CoveragePlanner Planner(int overlap = 30) =>
+        new(SydneyDays, new BudgetOptions { OverlapMinutes = overlap }, new PvOutputOptions());
+
+    [Fact]
+    public void A_day_whose_last_block_was_unfinished_is_fetched_again()
+    {
+        var day = SydneyDays.Daylight(new DateOnly(2026, 12, 2))!.Value;
+        var coveredBeforeLastBlock = TelemetryParser.AlignToQuarterHour(day.End);   // last block was still running
+
+        var r = Planner().Plan(SydneyDays.Daylight(new DateOnly(2026, 12, 3))!.Value.Start + TimeSpan.FromMinutes(20), coveredBeforeLastBlock);
+
+        Assert.Equal(2, r.Count);
+        Assert.Equal(TelemetryParser.CeilToQuarterHour(day.End), r[0].End);
+    }
+
+    [Fact]
+    public void Consumption_coverage_includes_the_night()
+    {
+        var now = Local(2026, 12, 3, 9);
+        var r = Planner().Plan(now, Local(2026, 12, 2, 21), wholeDays: true);
+
+        Assert.Equal(Local(2026, 12, 2, 20, 30), r[0].Start);
+        Assert.Equal(Local(2026, 12, 3, 0), r[0].End);
+        Assert.Equal(Local(2026, 12, 3, 0), r[1].Start);
+        Assert.Equal(now, r[1].End);
+    }
+
+    [Fact]
+    public void An_oversized_overlap_is_clamped_so_each_poll_makes_progress()
+    {
+        var covered = Local(2026, 12, 3, 8);
+        var r = Planner(overlap: 10_000).Plan(Local(2026, 12, 3, 20), covered);
+        Assert.Equal(covered - TimeSpan.FromMinutes(BudgetOptions.MaxOverlapMinutes), r[0].Start);
+        Assert.True(CoveragePlanner.CoveredAfterFetch(r[0].End) > covered);
+    }
+}
+
+public class EngineFailureTests
+{
+    private sealed class ScriptedSolarEdge : ISolarEdgeApi
+    {
+        public Func<TimeWindow, string> Inverters { get; set; } = _ => Fixture("inverters-telemetry.json");
+        public Func<TimeWindow, string> Meters { get; set; } = _ => Fixture("meters-telemetry.json");
+        public List<TimeWindow> InverterCalls { get; } = [];
+        public List<TimeWindow> MeterCalls { get; } = [];
+
+        public Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct)
+        {
+            InverterCalls.Add(range);
+            return Task.FromResult(Inverters(range));
+        }
+
+        public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct)
+        {
+            MeterCalls.Add(range);
+            return Task.FromResult(Meters(range));
+        }
+    }
+
+    private sealed class NoPvOutput : IPvOutputApi
+    {
+        public Task<BatchResult> AddBatchStatusAsync(IReadOnlyList<string> entries, CancellationToken ct) =>
+            Task.FromResult(new BatchResult(BatchOutcome.Success, entries.ToDictionary(e => e[..14], _ => true)));
+        public Task<string> GetSystemAsync(CancellationToken ct) => Task.FromResult("");
+    }
+
+    private static (UploaderEngine Engine, ScriptedSolarEdge Api, CoverageState Coverage, FakeTimeProvider Time) Make(TempDir dir, Action<UploaderOptions>? configure = null)
+    {
+        var o = ValidOptions(dir.Path);
+        configure?.Invoke(o);
+        var time = new FakeTimeProvider(Local(2026, 12, 3, 11));
+        var days = new DaylightWindows(o.Location, o.ResolveTimeZone());
+        var api = new ScriptedSolarEdge();
+        var coverage = new CoverageState(dir.File("coverage.json"));
+        var sent = new SentLog(dir.File("sent.json"));
+        var engine = new UploaderEngine(o, api, new BucketStore(dir.File("buckets"), days), coverage,
+            new CoveragePlanner(days, o.Budget, o.PvOutput), new SlotBuilder(days, 5, false, o.SolarEdge.UploadConsumption),
+            new StatusUploader(new NoPvOutput(), sent, o.PvOutput, time, NullLogger.Instance), sent,
+            new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 3)), days, time, NullLogger.Instance);
+        return (engine, api, coverage, time);
+    }
+
+    [Fact]
+    public async Task A_failed_meter_call_keeps_the_inverter_data_and_is_retried_alone()
+    {
+        using var dir = new TempDir();
+        var (engine, api, coverage, time) = Make(dir, o => o.SolarEdge.UploadConsumption = true);
+        api.Meters = _ => throw new SolarEdgeApiException(HttpStatusCode.BadGateway, "meters down");
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => engine.PollAsync(CancellationToken.None));
+        Assert.Equal(Local(2026, 12, 3, 11), coverage.GenerationCoveredUntilUtc);
+        Assert.Null(coverage.ConsumptionCoveredUntilUtc);
+
+        api.Meters = _ => Fixture("meters-telemetry.json");
+        time.Advance(TimeSpan.FromMinutes(1));
+        await engine.PollAsync(CancellationToken.None);
+
+        Assert.Single(api.InverterCalls, r => r.Start < Local(2026, 12, 3, 10));   // the big inverter range wasn't paid for twice
+        Assert.Equal(2, api.MeterCalls.Count);
+        Assert.NotNull(coverage.ConsumptionCoveredUntilUtc);
+    }
+
+    [Fact]
+    public async Task Malformed_telemetry_fails_the_poll_without_moving_coverage()
+    {
+        using var dir = new TempDir();
+        var (engine, api, coverage, _) = Make(dir);
+        api.Inverters = _ => "{\"inverters\": null}";
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => engine.PollAsync(CancellationToken.None));
+        Assert.Null(coverage.GenerationCoveredUntilUtc);
+    }
+
+    [Fact]
+    public async Task With_a_cap_of_one_call_a_backlog_still_advances_every_poll()
+    {
+        using var dir = new TempDir();
+        var (engine, api, coverage, time) = Make(dir, o => { o.Budget.MaxCallsPerPoll = 1; o.Budget.OverlapMinutes = BudgetOptions.MaxOverlapMinutes; });
+        coverage.GenerationCoveredUntilUtc = Local(2026, 11, 30, 12);
+
+        var previous = coverage.GenerationCoveredUntilUtc;
+        for (var i = 0; i < 6; i++)
+        {
+            await engine.PollAsync(CancellationToken.None);
+            Assert.True(coverage.GenerationCoveredUntilUtc > previous);
+            previous = coverage.GenerationCoveredUntilUtc;
+            time.Advance(TimeSpan.FromMinutes(20));
+        }
+        Assert.Equal(6, api.InverterCalls.Count);
+    }
+}
+
+public class OAuthFailureTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 3, 0, 0, 0, TimeSpan.Zero);
+
+    private sealed class FlakyStore(string path) : ITokenProtector
+    {
+        public bool Fail { get; set; }
+        public string Path => path;
+        public byte[] Protect(byte[] plain) => Fail ? throw new IOException("disk full") : plain;
+        public byte[] Unprotect(byte[] protectedBytes) => protectedBytes;
+    }
+
+    private static (OAuthClient Client, TokenStore Store, FlakyStore Protector, FakeHandler Handler) Make(TempDir dir, Func<HttpRequestMessage, string?, HttpResponseMessage> respond)
+    {
+        var protector = new FlakyStore(dir.File("tokens.dat"));
+        var store = new TokenStore(dir.File("tokens.dat"), protector);
+        store.Save(new StoredTokens(1, "old-access", Now.AddMinutes(1), "old-refresh", Now));
+        var handler = new FakeHandler(respond);
+        var client = new OAuthClient(new HttpClient(handler), new SolarEdgeOptions { ClientId = "c", ClientSecret = "s" }, store, new FakeTimeProvider(Now), NullLogger.Instance);
+        return (client, store, protector, handler);
+    }
+
+    private static int _rotation;
+    private static HttpResponseMessage Rotate() =>
+        FakeHandler.Json(HttpStatusCode.OK, $$"""{"access_token":"a{{++_rotation}}","expires_in":60,"refresh_token":"r{{_rotation}}"}""");
+
+    [Fact]
+    public async Task A_rotated_token_that_cant_be_saved_is_kept_and_used_until_a_save_succeeds()
+    {
+        using var dir = new TempDir();
+        var (client, store, protector, handler) = Make(dir, (_, _) => Rotate());
+
+        protector.Fail = true;
+        var first = await client.GetAccessTokenAsync(false, CancellationToken.None);
+        Assert.Equal("old-refresh", store.Load()!.RefreshToken);   // save failed
+
+        var second = await client.GetAccessTokenAsync(true, CancellationToken.None);
+        var refreshBody = handler.Requests[1].Body!;
+        Assert.DoesNotContain("old-refresh", refreshBody, StringComparison.Ordinal);   // used the unsaved rotated token
+        Assert.NotEqual(first.AccessToken, second.AccessToken);
+
+        protector.Fail = false;
+        await client.GetAccessTokenAsync(false, CancellationToken.None);
+        Assert.NotEqual("old-refresh", store.Load()!.RefreshToken);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "not json")]
+    [InlineData(HttpStatusCode.OK, "{\"access_token\":\"x\"}")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error\":\"temporarily_unavailable\"}")]
+    [InlineData(HttpStatusCode.InternalServerError, "{\"error\":\"server_error\",\"error_description\":\"oops\"}")]
+    [InlineData(HttpStatusCode.BadGateway, "<html>bad gateway</html>")]
+    public async Task Temporary_or_garbled_token_replies_are_retryable_and_keep_the_stored_grant(HttpStatusCode status, string body)
+    {
+        using var dir = new TempDir();
+        var (client, store, _, _) = Make(dir, (_, _) => FakeHandler.Json(status, body));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAccessTokenAsync(false, CancellationToken.None));
+        Assert.Equal("old-refresh", store.Load()!.RefreshToken);
+    }
+
+    [Fact]
+    public async Task A_token_endpoint_timeout_is_retryable()
+    {
+        using var dir = new TempDir();
+        var (client, _, _, _) = Make(dir, (_, _) => throw new TaskCanceledException("timeout"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAccessTokenAsync(false, CancellationToken.None));
+    }
+}
+
+public class UploaderFailureTests
+{
+    private sealed class ScriptedPvOutput(Func<IReadOnlyList<string>, BatchResult> respond) : IPvOutputApi
+    {
+        public List<IReadOnlyList<string>> Batches { get; } = [];
+        public Task<BatchResult> AddBatchStatusAsync(IReadOnlyList<string> entries, CancellationToken ct)
+        {
+            Batches.Add(entries);
+            return Task.FromResult(respond(entries));
+        }
+        public Task<string> GetSystemAsync(CancellationToken ct) => Task.FromResult("");
+    }
+
+    private static List<Status> Statuses(int n) =>
+        Enumerable.Range(0, n).Select(i => new Status(new DateOnly(2026, 12, 3), new TimeOnly(10, 0).AddMinutes(5 * i), 100 * i, 1000, null, null, null)).ToList();
+
+    private static BatchResult Ack(IEnumerable<string> entries) => new(BatchOutcome.Success, entries.ToDictionary(e => e[..14], _ => true));
+
+    [Fact]
+    public async Task Only_statuses_pvoutput_confirms_are_recorded()
+    {
+        using var dir = new TempDir();
+        var api = new ScriptedPvOutput(e => Ack(e.Take(1)));
+        var uploader = new StatusUploader(api, new SentLog(dir.File("sent.json")), new PvOutputOptions(), new FakeTimeProvider(), NullLogger.Instance);
+
+        var first = await uploader.UploadAsync(Statuses(2), CancellationToken.None);
+        Assert.Equal((1, 1), (first.Sent, first.Pending));
+
+        await uploader.UploadAsync(Statuses(2), CancellationToken.None);
+        Assert.Equal([Statuses(2)[1].ToBatchEntry()], api.Batches[1]);
+    }
+
+    [Fact]
+    public async Task An_empty_reply_confirms_nothing_and_stops_the_pass()
+    {
+        using var dir = new TempDir();
+        var api = new ScriptedPvOutput(_ => new BatchResult(BatchOutcome.Success, new Dictionary<string, bool>()));
+        var uploader = new StatusUploader(api, new SentLog(dir.File("sent.json")), new PvOutputOptions(), new FakeTimeProvider(), NullLogger.Instance);
+
+        var summary = await uploader.UploadAsync(Statuses(40), CancellationToken.None);
+
+        Assert.Single(api.Batches);
+        Assert.Equal(40, summary.Pending);
+    }
+
+    [Fact]
+    public async Task A_404_leaves_statuses_pending_instead_of_skipping_them()
+    {
+        using var dir = new TempDir();
+        var handler = new FakeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("not found") });
+        var client = new PvOutputClient(new HttpClient(handler), new PvOutputOptions { ApiKey = "k", SystemId = 1 });
+        var sent = new SentLog(dir.File("sent.json"));
+        var uploader = new StatusUploader(client, sent, new PvOutputOptions(), new FakeTimeProvider(), NullLogger.Instance);
+
+        var summary = await uploader.UploadAsync(Statuses(3), CancellationToken.None);
+
+        Assert.Equal((0, 0, 3), (summary.Sent, summary.Rejected, summary.Pending));
+        Assert.Equal(0, sent.Count);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Dry_run_doesnt_mark_anything_as_sent_for_real()
+    {
+        using var dir = new TempDir();
+        var api = new ScriptedPvOutput(Ack);
+        var options = new PvOutputOptions { DryRun = true };
+        var sent = new SentLog(dir.File("sent.json"));
+        var dryRun = new StatusUploader(api, sent, options, new FakeTimeProvider(), NullLogger.Instance);
+        await dryRun.UploadAsync(Statuses(3), CancellationToken.None);
+        Assert.Equal(0, (await dryRun.UploadAsync(Statuses(3), CancellationToken.None)).Sent);   // not repeated in the log
+
+        var live = new StatusUploader(api, new SentLog(dir.File("sent.json")), new PvOutputOptions(), new FakeTimeProvider(), NullLogger.Instance);
+        Assert.Equal(3, (await live.UploadAsync(Statuses(3), CancellationToken.None)).Sent);
+        Assert.Single(api.Batches);
+    }
+
+    [Fact]
+    public async Task A_split_interrupted_by_the_hourly_cap_resumes_where_it_left_off()
+    {
+        using var dir = new TempDir();
+        var bad = Statuses(2)[0].ToBatchEntry();
+        var api = new ScriptedPvOutput(e => e.Contains(bad) ? BatchResult.Failed(BatchOutcome.Rejected, "400") : Ack(e));
+        var time = new FakeTimeProvider();
+        var uploader = new StatusUploader(api, new SentLog(dir.File("sent.json")), new PvOutputOptions { MaxRequestsPerHour = 1 }, time, NullLogger.Instance);
+
+        await uploader.UploadAsync(Statuses(2), CancellationToken.None);                  // [bad, good] rejected; cap hit
+        time.Advance(TimeSpan.FromHours(1));
+        await uploader.UploadAsync(Statuses(2), CancellationToken.None);                  // [bad] alone
+        time.Advance(TimeSpan.FromHours(1));
+        var last = await uploader.UploadAsync(Statuses(2), CancellationToken.None);       // [good] alone
+
+        Assert.Equal([2, 1, 1], api.Batches.Select(b => b.Count));
+        Assert.Equal(1, last.Sent);
+        Assert.Equal(0, last.Pending);
+    }
+
+    [Fact]
+    public async Task A_failed_sent_log_write_is_retried_without_resending()
+    {
+        using var dir = new TempDir();
+        var path = dir.File("sent.json");
+        Directory.CreateDirectory(path);   // a folder in the way makes the write fail
+        var api = new ScriptedPvOutput(Ack);
+        var sent = new SentLog(path);
+        var uploader = new StatusUploader(api, sent, new PvOutputOptions(), new FakeTimeProvider(), NullLogger.Instance);
+
+        await Assert.ThrowsAnyAsync<IOException>(() => uploader.UploadAsync(Statuses(2), CancellationToken.None));
+        Directory.Delete(path);
+
+        var retry = await uploader.UploadAsync(Statuses(2), CancellationToken.None);
+        Assert.Equal(0, retry.Sent);
+        Assert.Single(api.Batches);
+        Assert.Equal(2, new SentLog(path).Count);   // written on the retry
+    }
+}

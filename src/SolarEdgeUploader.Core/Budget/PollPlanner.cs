@@ -1,3 +1,4 @@
+using System.Globalization;
 using SolarEdgeUploader.Core.Config;
 using SolarEdgeUploader.Core.Time;
 
@@ -30,7 +31,7 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         {
             var resume = NextWindowStart(cycleEnd) ?? cycleEnd;
             var why = ledger.LimitReached ? "SolarEdge reported the monthly credit limit" : "this cycle's planned credits are used up";
-            return new PollPlan(resume, TimeSpan.Zero, Math.Max(left, 0), true, $"{why}; resuming when credits reset on {ledger.NextCycleStart:yyyy-MM-dd}");
+            return new PollPlan(resume, TimeSpan.Zero, Math.Max(left, 0), true, string.Create(CultureInfo.InvariantCulture, $"{why}; resuming when credits reset on {ledger.NextCycleStart:yyyy-MM-dd}"));
         }
 
         var pollingTime = PollingTimeBetween(nowUtc, cycleEnd);
@@ -50,9 +51,10 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
             if (window.Contains(candidate))
                 return new PollPlan(candidate, interval, left, false, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
 
-            var windowEnd = window.End;
-            if (candidate >= windowEnd && last is { } l && l < windowEnd - TimeSpan.FromMinutes(1) && nowUtc < windowEnd + max)
-                return new PollPlan(windowEnd > nowUtc ? windowEnd : nowUtc, interval, left, false, "final poll of the day");
+            // Final poll once the window's last 15-minute block has finished, so that block is fetched complete.
+            var finalPoll = SolarEdge.TelemetryParser.CeilToQuarterHour(window.End);
+            if (candidate >= window.End && last is { } l && l < finalPoll && nowUtc < finalPoll + max)
+                return new PollPlan(finalPoll > nowUtc ? finalPoll : nowUtc, interval, left, false, "final poll of the day");
         }
 
         var next = NextWindowStart(candidate) ?? candidate;

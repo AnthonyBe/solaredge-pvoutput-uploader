@@ -78,8 +78,11 @@ public class SlotBuilderTests
         var buckets = Enumerable.Range(0, 8).Select(i => new Bucket { StartUtc = first.AddMinutes(15 * i), EnergyWh = 1, PowerW = 4 }).ToList();
         var s = new SlotBuilder(SydneyDays, 15, false, false).Build(new DateOnly(2026, 4, 5), buckets, first.AddDays(1));
 
-        Assert.Equal(s.Count, s.Select(x => x.Time).Distinct().Count());
-        Assert.Equal(4, s.Count);   // 02:15, 02:30, 02:45, 03:00 from the first pass; the repeat is skipped
+        // The repeated 02:00–02:45 AEST slots are skipped. 03:00 AEST (from the last bucket, after the clocks went
+        // back) carries the energy of all eight buckets.
+        Assert.Equal(
+            ["20260405,02:15,1,4", "20260405,02:30,2,4", "20260405,02:45,3,4", "20260405,03:00,8,4"],
+            s.Select(x => x.ToBatchEntry()));
     }
 
     [Fact]

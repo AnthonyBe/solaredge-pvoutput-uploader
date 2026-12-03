@@ -1,23 +1,54 @@
 using SolarEdgeUploader.Core.Config;
+using SolarEdgeUploader.Core.SolarEdge;
 using SolarEdgeUploader.Core.Time;
 
 namespace SolarEdgeUploader.Core.Data;
 
-/// <summary>Remembers how far the SolarEdge data has been fetched (<c>coverage.json</c>).</summary>
+/// <summary>
+/// How far each SolarEdge data stream has been fetched (<c>coverage.json</c>). Generation (inverters) and consumption
+/// (meters) are tracked separately, so a failed meter call never causes the inverter range to be fetched (and paid
+/// for) again.
+/// </summary>
 public sealed class CoverageState(string path)
 {
-    private sealed class State { public DateTimeOffset? CoveredUntilUtc { get; set; } }
-
-    public DateTimeOffset? CoveredUntilUtc
+    private sealed class State
     {
-        get => JsonFile.Read<State>(path)?.CoveredUntilUtc;
-        set => JsonFile.Write(path, new State { CoveredUntilUtc = value });
+        /// <summary>Generation cursor (name kept from 0.1.0).</summary>
+        public DateTimeOffset? CoveredUntilUtc { get; set; }
+        public DateTimeOffset? ConsumptionCoveredUntilUtc { get; set; }
+    }
+
+    private readonly Lock _gate = new();
+
+    public DateTimeOffset? GenerationCoveredUntilUtc
+    {
+        get => Read().CoveredUntilUtc;
+        set => Change(s => s.CoveredUntilUtc = value);
+    }
+
+    public DateTimeOffset? ConsumptionCoveredUntilUtc
+    {
+        get => Read().ConsumptionCoveredUntilUtc;
+        set => Change(s => s.ConsumptionCoveredUntilUtc = value);
+    }
+
+    private State Read() => JsonFile.Read<State>(path) ?? new State();
+
+    private void Change(Action<State> change)
+    {
+        lock (_gate)
+        {
+            var s = Read();
+            change(s);
+            JsonFile.Write(path, s);
+        }
     }
 }
 
 /// <summary>
-/// Decides which time ranges to request from SolarEdge. Only daylight is fetched (there's no generation at night),
-/// each request is at most 12 hours (the QUARTER_HOUR limit), and nothing older than PVOutput will accept is asked for.
+/// Decides which time ranges to request from SolarEdge. Generation is only fetched in daylight (there is none at
+/// night); consumption is fetched for whole days. Each request is at most 12 hours (the QUARTER_HOUR limit), and
+/// nothing older than PVOutput will accept is asked for.
 /// </summary>
 public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, PvOutputOptions pvOutput)
 {
@@ -27,11 +58,12 @@ public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, 
     public static readonly TimeSpan MaxSolarEdgeHistory = TimeSpan.FromDays(365);
 
     /// <summary>The ranges to fetch now, oldest first.</summary>
-    public IReadOnlyList<TimeWindow> Plan(DateTimeOffset nowUtc, DateTimeOffset? coveredUntilUtc)
+    /// <param name="wholeDays">Fetch whole local days (consumption) rather than daylight only (generation).</param>
+    public IReadOnlyList<TimeWindow> Plan(DateTimeOffset nowUtc, DateTimeOffset? coveredUntilUtc, bool wholeDays = false)
     {
         var today = days.LocalDate(nowUtc);
         var from = coveredUntilUtc is { } covered
-            ? covered - TimeSpan.FromMinutes(budget.OverlapMinutes)
+            ? covered - TimeSpan.FromMinutes(Math.Clamp(budget.OverlapMinutes, 0, BudgetOptions.MaxOverlapMinutes))
             : days.LocalMidnight(today.AddDays(-budget.InitialBackfillDays));
 
         // PVOutput rejects statuses older than 14 (or 90) days; keep a day's margin for the time zone.
@@ -45,14 +77,19 @@ public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, 
         var result = new List<TimeWindow>();
         for (var d = days.LocalDate(from); d <= today; d = d.AddDays(1))
         {
-            if (days.Daylight(d) is not { } daylight || range.Intersect(daylight) is not { } want) continue;
+            var window = wholeDays ? days.LocalDay(d) : days.Daylight(d);
+            if (window is not { } w || range.Intersect(w) is not { } want) continue;
 
-            // The overlap re-read is for data still settling. A daylight window that has ended and was already
-            // fetched to (within one window of) its end needs nothing more, so don't spend a credit on it again.
-            if (daylight.End <= nowUtc && coveredUntilUtc is { } c && want.End <= c + Bucket.Length) continue;
-            for (var start = want.Start; start < want.End; start += MaxRequestSpan)
+            // The overlap re-read is for data still settling. A window that has ended, and whose last 15-minute
+            // block was already fetched complete, needs nothing more; don't spend a credit on it again.
+            if (w.End <= nowUtc && coveredUntilUtc is { } c && TelemetryParser.CeilToQuarterHour(want.End) <= c) continue;
+
+            // Extend to the end of the last 15-minute block (if it's over) so that block is fetched complete.
+            var ceil = TelemetryParser.CeilToQuarterHour(want.End);
+            var wantEnd = ceil <= nowUtc ? ceil : want.End;
+            for (var start = want.Start; start < wantEnd; start += MaxRequestSpan)
             {
-                var end = start + MaxRequestSpan < want.End ? start + MaxRequestSpan : want.End;
+                var end = start + MaxRequestSpan < wantEnd ? start + MaxRequestSpan : wantEnd;
                 result.Add(new TimeWindow(start, end));
             }
         }
@@ -63,6 +100,5 @@ public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, 
     /// What to record as covered after successfully fetching up to <paramref name="fetchedTo"/>: the start of the
     /// window that was still in progress, so it's fetched again (complete) next time.
     /// </summary>
-    public static DateTimeOffset CoveredAfterFetch(DateTimeOffset fetchedTo) =>
-        SolarEdge.TelemetryParser.AlignToQuarterHour(fetchedTo);
+    public static DateTimeOffset CoveredAfterFetch(DateTimeOffset fetchedTo) => TelemetryParser.AlignToQuarterHour(fetchedTo);
 }

@@ -59,8 +59,7 @@ public class UploaderEngineTests
         var engine = new UploaderEngine(o, se, new BucketStore(dir.File("buckets"), days), coverage,
             new CoveragePlanner(days, o.Budget, o.PvOutput),
             new SlotBuilder(days, o.PvOutput.StatusIntervalMinutes, o.SolarEdge.UploadVoltage, o.SolarEdge.UploadConsumption),
-            new StatusUploader(pvo, sent, o.PvOutput, time, NullLogger.Instance), sent, ledger,
-            new PollPlanner(o.Budget, o.SolarEdge, days), days, time, NullLogger.Instance);
+            new StatusUploader(pvo, sent, o.PvOutput, time, NullLogger.Instance), sent, ledger, days, time, NullLogger.Instance);
         return new Rig(engine, se, pvo, ledger, coverage, time);
     }
 
@@ -80,7 +79,7 @@ public class UploaderEngineTests
              "20261203,10:20,1867,4400", "20261203,10:25,2233,4400", "20261203,10:30,2600,4400",
              "20261203,10:35,3200,7200", "20261203,10:40,3800,7200", "20261203,10:45,4400,7200"],
             rig.PvOutput.Entries);
-        Assert.Equal(Local(2026, 12, 3, 11), rig.Coverage.CoveredUntilUtc);
+        Assert.Equal(Local(2026, 12, 3, 11), rig.Coverage.GenerationCoveredUntilUtc);
         Assert.Equal(Local(2026, 12, 3, 11), rig.Ledger.LastPollUtc);
     }
 
@@ -120,14 +119,14 @@ public class UploaderEngineTests
     {
         using var dir = new TempDir();
         var rig = Make(dir, Local(2026, 12, 3, 11), o => o.Budget.MaxCallsPerPoll = 2);
-        rig.Coverage.CoveredUntilUtc = Local(2026, 11, 29, 12);
+        rig.Coverage.GenerationCoveredUntilUtc = Local(2026, 11, 29, 12);
 
         var first = await rig.Engine.PollAsync(CancellationToken.None);
 
         Assert.Equal(2, first.Calls);
         Assert.True(first.MoreToFetch);
-        Assert.True(rig.Coverage.CoveredUntilUtc > Local(2026, 11, 29, 12));
-        Assert.True(rig.Coverage.CoveredUntilUtc < Local(2026, 12, 3, 0));
+        Assert.True(rig.Coverage.GenerationCoveredUntilUtc > Local(2026, 11, 29, 12));
+        Assert.True(rig.Coverage.GenerationCoveredUntilUtc < Local(2026, 12, 3, 0));
     }
 
     [Fact]

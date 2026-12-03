@@ -57,7 +57,7 @@ public sealed class SolarEdgeClient(
             var url = $"{options.ApiBaseUrl.TrimEnd('/')}/sites/{site}/{path}?from={Format(range.Start)}&to={Format(range.End)}&resolution=QUARTER_HOUR";
 
             await limiter.WaitAsync(ct);
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(HttpMethod.Get, OAuthClient.RequireHttps(new Uri(url)));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 

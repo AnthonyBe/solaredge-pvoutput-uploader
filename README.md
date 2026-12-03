@@ -39,18 +39,25 @@ It ships as one self-contained `SolarEdgeUploader.exe`, so there's no .NET runti
 1. Download `SolarEdgeUploader-<version>-win-x64.zip` from [Releases](../../releases) and unzip it, e.g. to
    `C:\Program Files\SolarEdgeUploader`.
 2. Copy `uploader.sample.json` to `uploader.json` and fill in your values (see [Configuration](#configuration)).
-3. In an **elevated** PowerShell in that folder:
+3. In an **elevated** PowerShell (Windows PowerShell 5.1 or PowerShell 7) in that folder:
    ```powershell
    .\SolarEdgeUploader.exe validate     # checks the config
    .\SolarEdgeUploader.exe authorize    # opens SolarEdge sign-in; approve access to your site
    .\SolarEdgeUploader.exe test         # checks PVOutput, reads the last 2 hours from SolarEdge (1 credit), uploads nothing
-   .\install-service.ps1                # installs and starts the service
+   .\install-service.ps1                # locks down the config and data folder, installs and starts the service
    ```
    `authorize` listens on the Redirect URI for SolarEdge's reply. If that doesn't work (say, the port is taken), copy
    the address your browser ends up on and paste it when asked.
 
-`install-service.ps1` restricts `uploader.json` and the data folder to Administrators and SYSTEM, installs a
-delayed-auto-start service with restart-on-failure, and starts it.
+`install-service.ps1` replaces the permissions on `uploader.json` and the data folder (and everything in it) with
+Administrators and SYSTEM only, using the same config and data paths the app uses (including the
+`SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It stops if any step fails, refuses to
+install before `authorize` has been run, and installs a delayed-auto-start service with restart-on-failure. Pass
+`-ConfigPath <file>` to use a config somewhere else. The app also locks the data folder down itself when it's run
+elevated, so tokens saved by `authorize` are protected before the service is installed.
+
+The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
+restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
 
 To remove it: `.\uninstall-service.ps1`. Config, tokens and data are left in place.
 
@@ -66,13 +73,13 @@ example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after 
 | `SolarEdge.RedirectUri` | `http://localhost:8765/callback` | Must match the app exactly. |
 | `SolarEdge.SiteId` | from `authorize` | Only needed to override the approved site. |
 | `SolarEdge.InverterSerials` | all | Sum only these inverters, e.g. `["7E1234B5-67"]`. |
-| `SolarEdge.UploadConsumption` | `false` | Also read the meters and send v3/v4. Costs a second credit per poll. Leave off if something else already sends consumption. |
+| `SolarEdge.UploadConsumption` | `false` | Also read the meters and send v3/v4, for whole days including the night (fetched on the first poll after sunrise on Free). Costs roughly a second credit per poll. Leave off if something else already sends consumption. |
 | `SolarEdge.UploadVoltage` | `false` | Send inverter AC voltage as v6. Leave off if something else already sends voltage. |
 | `PvOutput.ApiKey` / `SystemId` | — | Required. |
 | `PvOutput.StatusIntervalMinutes` | `5` | Must match your PVOutput system: 5 or 15. |
 | `PvOutput.DonationMode` | `false` | Donation accounts: 100 statuses per batch and 90 days of history. |
 | `PvOutput.MaxRequestsPerHour` | `20` | PVOutput allows 60/hour per API key (300 with a donation), shared with any other uploader using the key. |
-| `PvOutput.DryRun` | `false` | Log what would be sent, send nothing. |
+| `PvOutput.DryRun` | `false` | Log what would be sent, send nothing. Nothing is recorded as sent, so turning it off uploads everything for real. |
 | `Budget.Tier` | `Free` | `Free`, `BusinessStarter`, `BusinessGrowth`, `BusinessPro`, or `Custom`. |
 | `Budget.MonthlyCredits` / `CallsPerMinute` | tier's | Override the tier's limits (required for `Custom`). |
 | `Budget.BillingCycleDay` | `1` | Day of the month your credits reset (see Usage in the developer console). |
@@ -81,7 +88,8 @@ example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after 
 | `Budget.DaylightOnly` | Free: on, paid: off | Only schedule polls between sunrise and just after sunset. Night-time data is never requested either way. |
 | `Budget.CountTokenRefreshes` | `true` | Assume a token refresh (every 2 hours while polling) costs a credit. SolarEdge doesn't say; if refreshes don't show in the console's Usage tab, set this to `false`. |
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
-| `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. |
+| `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
+| `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
 | `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). |
 | `Location.DaylightPaddingMinutes` | `30` | Fetch from this long before sunrise to this long after sunset. |
 | `TimeZone` | PC's | The site's zone, IANA or Windows id, e.g. `Australia/Sydney`. |
@@ -119,16 +127,25 @@ SolarEdgeUploader.exe status          credits used, next poll, how far data has 
 
 - `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as `<<<`.
 - Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
-- `<DataDirectory>\tokens.dat`: SolarEdge tokens, encrypted with Windows DPAPI (machine scope).
-- `credits.json`, `coverage.json`, `buckets\`, `sent.json`: credit ledger, fetch progress, fetched 15-minute data,
-  and what's been sent to PVOutput.
+- `<DataDirectory>\tokens.dat`: SolarEdge tokens, encrypted with Windows DPAPI (machine scope) and readable only by
+  Administrators and SYSTEM.
+- `<DataDirectory>\credits.json`: the credit ledger for the SolarEdge developer account.
+- `<DataDirectory>\site-<id>\`: fetch progress (`coverage.json`) and fetched 15-minute data (`buckets\`) for one
+  SolarEdge site.
+- `<DataDirectory>\pvoutput-<host>-<system>\sent.json`: what's been sent to that PVOutput system.
+
+Because data is kept per SolarEdge site and per PVOutput system, changing either in the config starts afresh instead
+of mixing them up. `test` and `status` can be run while the service is running; files shared between them are locked
+so neither loses the other's changes.
 
 ## SolarEdge authorisation
 
 SolarEdge's homeowner access is OAuth only; there's no long-lived API key. Access tokens last 2 hours. Every refresh
 returns a new refresh token, and a refresh token expires after 14 days without use. The service saves each new token
-before using it and refreshes at least weekly. If the authorisation is ever lost (for example the PC was off for more
-than two weeks), the log says so; run `authorize` again.
+before using it (if the save fails it keeps the new token in memory and keeps retrying) and refreshes at least weekly.
+If the authorisation is ever lost (for example the PC was off for more than two weeks), the log says so; run
+`authorize` again. That's safe to do while the service is running, but restart the service afterwards if you
+authorised a different site.
 
 ## How it works
 

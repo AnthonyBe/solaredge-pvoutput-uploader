@@ -22,12 +22,17 @@ public sealed class UploaderOptions
     public TimeZoneInfo ResolveTimeZone() =>
         string.IsNullOrWhiteSpace(TimeZone) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(TimeZone);
 
+    /// <summary>True for an absolute https:// URL.</summary>
+    public static bool IsHttps(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps;
+
     public IEnumerable<string> Validate()
     {
         if (string.IsNullOrWhiteSpace(SolarEdge.ClientId)) yield return "SolarEdge.ClientId is required (from your Site Access app in the SolarEdge developer console).";
         if (string.IsNullOrWhiteSpace(SolarEdge.ClientSecret)) yield return "SolarEdge.ClientSecret is required.";
         if (!Uri.TryCreate(SolarEdge.RedirectUri, UriKind.Absolute, out _)) yield return "SolarEdge.RedirectUri must be an absolute URL that matches the app's Redirect URI.";
-        if (!Uri.TryCreate(SolarEdge.ApiBaseUrl, UriKind.Absolute, out _)) yield return "SolarEdge.ApiBaseUrl must be an absolute URL.";
+        if (!IsHttps(SolarEdge.ApiBaseUrl)) yield return "SolarEdge.ApiBaseUrl must be an https:// URL (it carries the client secret and tokens).";
+        if (!IsHttps(SolarEdge.AuthorizeUrl)) yield return "SolarEdge.AuthorizeUrl must be an https:// URL.";
+        if (!IsHttps(PvOutput.ServiceUrl)) yield return "PvOutput.ServiceUrl must be an https:// URL (it carries the API key).";
 
         if (string.IsNullOrWhiteSpace(PvOutput.ApiKey)) yield return "PvOutput.ApiKey is required.";
         if (PvOutput.SystemId <= 0) yield return "PvOutput.SystemId is required.";
@@ -45,7 +50,11 @@ public sealed class UploaderOptions
         if (Budget.MinPollMinutes < 15) yield return "Budget.MinPollMinutes must be at least 15 (SolarEdge's finest resolution).";
         if (Budget.MaxPollMinutes < Budget.MinPollMinutes) yield return "Budget.MaxPollMinutes must be at least Budget.MinPollMinutes.";
         if (Budget.InitialBackfillDays < 0) yield return "Budget.InitialBackfillDays can't be negative.";
-        if (Budget.MaxCallsPerPoll < 1) yield return "Budget.MaxCallsPerPoll must be at least 1.";
+        var creditsPerPoll = SolarEdge.UploadConsumption ? 2 : 1;
+        if (Budget.MaxCallsPerPoll < creditsPerPoll)
+            yield return $"Budget.MaxCallsPerPoll must be at least {creditsPerPoll}{(SolarEdge.UploadConsumption ? " when SolarEdge.UploadConsumption is on (inverters + meters)" : "")}.";
+        if (Budget.OverlapMinutes is < 0 or > BudgetOptions.MaxOverlapMinutes)
+            yield return $"Budget.OverlapMinutes must be 0-{BudgetOptions.MaxOverlapMinutes}.";
 
         if (Location.Latitude is < -90 or > 90) yield return "Location.Latitude must be between -90 and 90.";
         if (Location.Longitude is < -180 or > 180) yield return "Location.Longitude must be between -180 and 180.";
@@ -136,6 +145,9 @@ public sealed class BudgetOptions
 
     /// <summary>Re-read this much already-fetched data on every poll, to pick up late or revised SolarEdge values.</summary>
     public int OverlapMinutes { get; set; } = 30;
+
+    /// <summary>Upper bound for <see cref="OverlapMinutes"/>, well under one 12-hour request so every poll makes progress.</summary>
+    public const int MaxOverlapMinutes = 120;
 
     /// <summary>How far back to fetch on the very first run (0 = since midnight today).</summary>
     public int InitialBackfillDays { get; set; }

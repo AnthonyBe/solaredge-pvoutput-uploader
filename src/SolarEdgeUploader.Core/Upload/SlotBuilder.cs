@@ -7,8 +7,8 @@ namespace SolarEdgeUploader.Core.Upload;
 /// <summary>One PVOutput status (local date and time = end of the interval it describes).</summary>
 public sealed record Status(DateOnly Date, TimeOnly Time, int? EnergyWh, int? PowerW, int? ConsumptionEnergyWh, int? ConsumptionPowerW, double? VoltageV)
 {
-    /// <summary>"yyyyMMdd,HH:mm" — the key PVOutput uses for a status.</summary>
-    public string Key => $"{Date:yyyyMMdd},{Time:HH\\:mm}";
+    /// <summary>"yyyyMMdd,HH:mm" — the key PVOutput uses for a status. Always Gregorian, whatever the PC's culture.</summary>
+    public string Key => string.Create(CultureInfo.InvariantCulture, $"{Date:yyyyMMdd},{Time:HH\\:mm}");
 
     /// <summary>
     /// One <c>addbatchstatus</c> entry: date,time,v1,v2[,v3,v4][,v5,v6]. Fields this service doesn't own are left out

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using SolarEdgeUploader.Core.Config;
+using SolarEdgeUploader.Core.Data;
 
 namespace SolarEdgeUploader.Core.SolarEdge;
 
@@ -15,6 +16,11 @@ public sealed class ReauthorizationRequiredException(string message) : Exception
 /// Access tokens last 2 hours; each refresh returns a new refresh token, and a refresh token expires after
 /// 14 days without use.
 /// </summary>
+/// <remarks>
+/// Refreshes run under a cross-process lock and always start from the token file on disk, so the service, the
+/// <c>test</c> command and a re-run of <c>authorize</c> never refresh with a token another process has already
+/// rotated. If saving a rotated pair fails, it's kept in memory (and used) until a save succeeds.
+/// </remarks>
 public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, TokenStore store, TimeProvider time, ILogger logger) : IDisposable
 {
     /// <summary>Refresh the access token when it has less than this left.</summary>
@@ -23,14 +29,22 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
     /// <summary>Refresh at least this often, so the 14-day idle expiry is never reached.</summary>
     public static readonly TimeSpan KeepAliveInterval = TimeSpan.FromDays(7);
 
+    /// <summary>OAuth errors that mean the stored grant or app credentials were refused (RFC 6749 §5.2).</summary>
+    private static readonly HashSet<string> RefusedErrors = ["invalid_grant", "invalid_request", "invalid_client", "unauthorized_client"];
+
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    /// <summary>A rotated token pair that couldn't be saved yet. It is the only valid one, so it wins over the file.</summary>
+    private StoredTokens? _unsaved;
 
     /// <summary>Raised after each successful token refresh (for the credit ledger).</summary>
     public event Action? Refreshed;
 
     public void Dispose() => _gate.Dispose();
 
-    private Uri TokenEndpoint => new(options.ApiBaseUrl.TrimEnd('/') + "/oauth2/token");
+    private Uri TokenEndpoint => RequireHttps(new Uri(options.ApiBaseUrl.TrimEnd('/') + "/oauth2/token"));
+
+    private string LockPath => store.Path + ".lock";
 
     /// <summary>The URL to open in a browser to approve access. <paramref name="state"/> is echoed back.</summary>
     public string BuildAuthorizeUrl(string state)
@@ -50,26 +64,39 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
     /// <summary>Exchanges the one-time code from the redirect for tokens and saves them.</summary>
     public async Task<StoredTokens> ExchangeCodeAsync(string code, long siteId, CancellationToken ct)
     {
-        var response = await PostTokenAsync(new Dictionary<string, string>
+        await _gate.WaitAsync(ct);
+        try
         {
-            ["grant_type"] = "authorization_code",
-            ["code"] = code,
-            ["client_id"] = options.ClientId,
-            ["client_secret"] = options.ClientSecret,
-            ["redirect_uri"] = options.RedirectUri,
-        }, ct);
-        var tokens = ToStored(siteId, response);
-        store.Save(tokens);
-        return tokens;
+            using var _ = FileLock.Acquire(LockPath);
+            var response = await PostTokenAsync(new Dictionary<string, string>
+            {
+                ["grant_type"] = "authorization_code",
+                ["code"] = code,
+                ["client_id"] = options.ClientId,
+                ["client_secret"] = options.ClientSecret,
+                ["redirect_uri"] = options.RedirectUri,
+            }, ct);
+            var tokens = ToStored(siteId, response);
+            store.Save(tokens);
+            _unsaved = null;
+            return tokens;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>A valid access token, refreshing (and saving the rotated refresh token) if needed.</summary>
+    /// <exception cref="ReauthorizationRequiredException">No authorisation, or SolarEdge refused it.</exception>
+    /// <exception cref="HttpRequestException">A temporary failure; try again later.</exception>
     public async Task<(string AccessToken, long SiteId)> GetAccessTokenAsync(bool forceRefresh, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            var tokens = store.Load() ?? throw new ReauthorizationRequiredException("No SolarEdge authorisation found. Run 'SolarEdgeUploader.exe authorize'.");
+            using var _ = FileLock.Acquire(LockPath);
+            var tokens = Current() ?? throw new ReauthorizationRequiredException("No SolarEdge authorisation found. Run 'SolarEdgeUploader.exe authorize'.");
             if (!forceRefresh && tokens.AccessTokenExpiresUtc - time.GetUtcNow() > RefreshMargin)
                 return (tokens.AccessToken, tokens.SiteId);
 
@@ -88,7 +115,8 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         await _gate.WaitAsync(ct);
         try
         {
-            var tokens = store.Load();
+            using var _ = FileLock.Acquire(LockPath);
+            var tokens = Current();
             if (tokens is null || time.GetUtcNow() - tokens.RefreshTokenIssuedUtc < KeepAliveInterval) return false;
             logger.LogInformation("Refreshing the SolarEdge token to keep the authorisation alive (unused for {Days:F0} days)",
                 (time.GetUtcNow() - tokens.RefreshTokenIssuedUtc).TotalDays);
@@ -98,6 +126,32 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>The newest token pair: an unsaved rotated pair (retrying its save first), else the file.</summary>
+    private StoredTokens? Current()
+    {
+        if (_unsaved is { } pending)
+        {
+            if (TrySave(pending)) _unsaved = null;
+            return pending;
+        }
+        return store.Load();
+    }
+
+    private bool TrySave(StoredTokens tokens)
+    {
+        try
+        {
+            store.Save(tokens);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            logger.LogError("Couldn't save the rotated SolarEdge tokens to {Path}: {Message}. Keeping them in memory and retrying; " +
+                            "if the service stops before this succeeds, run 'authorize' again.", store.Path, e.Message);
+            return false;
         }
     }
 
@@ -114,15 +168,20 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
                 ["client_secret"] = options.ClientSecret,
             }, ct);
         }
-        catch (OAuthErrorException e) when (e.Error is "invalid_grant" or "invalid_request" or "invalid_client" or "unauthorized_client")
+        catch (OAuthErrorException e) when (RefusedErrors.Contains(e.Error))
         {
             throw new ReauthorizationRequiredException(
                 $"SolarEdge refused the stored refresh token ({e.Error}: {e.Description}). Run 'SolarEdgeUploader.exe authorize' again.");
         }
+        catch (OAuthErrorException e)
+        {
+            // e.g. server_error / temporarily_unavailable: keep the stored grant and retry at the next poll.
+            throw new HttpRequestException($"SolarEdge token endpoint error ({e.Error}: {e.Description}); will retry.");
+        }
 
         // Save before anything else: the previous refresh token is already dead.
         var updated = ToStored(current.SiteId, response);
-        store.Save(updated);
+        _unsaved = TrySave(updated) ? null : updated;
         logger.LogDebug("SolarEdge access token refreshed; valid until {Expiry:u}", updated.AccessTokenExpiresUtc);
         Refreshed?.Invoke();
         return updated;
@@ -131,34 +190,52 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
     private StoredTokens ToStored(long siteId, TokenResponse r)
     {
         var now = time.GetUtcNow();
-        return new StoredTokens(siteId, r.AccessToken, now.AddSeconds(r.ExpiresIn > 0 ? r.ExpiresIn : 7200), r.RefreshToken, now);
+        return new StoredTokens(siteId, r.AccessToken!, now.AddSeconds(r.ExpiresIn > 0 ? r.ExpiresIn : 7200), r.RefreshToken!, now);
     }
 
     private async Task<TokenResponse> PostTokenAsync(Dictionary<string, string> body, CancellationToken ct)
     {
-        using var resp = await http.PostAsJsonAsync(TokenEndpoint, body, ct);
-        var text = await resp.Content.ReadAsStringAsync(ct);
-        if (resp.IsSuccessStatusCode)
+        HttpResponseMessage resp;
+        try
         {
-            var token = JsonSerializer.Deserialize<TokenResponse>(text);
-            if (token is null || string.IsNullOrEmpty(token.AccessToken) || string.IsNullOrEmpty(token.RefreshToken))
-                throw new HttpRequestException("SolarEdge token response did not contain both an access and a refresh token.");
-            return token;
+            resp = await http.PostAsJsonAsync(TokenEndpoint, body, ct);
+        }
+        catch (TaskCanceledException e) when (!ct.IsCancellationRequested)
+        {
+            throw new HttpRequestException("SolarEdge token endpoint timed out.", e);
         }
 
-        OAuthError? error = null;
-        try { error = JsonSerializer.Deserialize<OAuthError>(text); }
-        catch (JsonException) { /* not an RFC 6749 body */ }
-        if (error?.Error is { Length: > 0 })
-            throw new OAuthErrorException(error.Error, error.Description ?? "");
-        throw new HttpRequestException($"SolarEdge token endpoint returned {(int)resp.StatusCode}: {Truncate(text)}", null, resp.StatusCode);
+        using (resp)
+        {
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                // If SolarEdge rotated the token but the reply can't be read, the old refresh token may already be
+                // dead. That can't be recovered here: the next refresh will be refused and ask for 'authorize'.
+                TokenResponse? token;
+                try { token = JsonSerializer.Deserialize<TokenResponse>(text); }
+                catch (JsonException) { token = null; }
+                if (token is null || string.IsNullOrEmpty(token.AccessToken) || string.IsNullOrEmpty(token.RefreshToken))
+                    throw new HttpRequestException("SolarEdge token response was not a valid token pair.");
+                return token;
+            }
+
+            OAuthError? error = null;
+            try { error = JsonSerializer.Deserialize<OAuthError>(text); }
+            catch (JsonException) { /* not an RFC 6749 body */ }
+            if (error?.Error is { Length: > 0 })
+                throw new OAuthErrorException(error.Error, error.Description ?? "");
+            throw new HttpRequestException($"SolarEdge token endpoint returned {(int)resp.StatusCode}.", null, resp.StatusCode);
+        }
     }
 
-    private static string Truncate(string s) => s.Length <= 300 ? s : s[..300] + "…";
+    internal static Uri RequireHttps(Uri uri) => uri.Scheme == Uri.UriSchemeHttps
+        ? uri
+        : throw new InvalidOperationException($"Refusing to send credentials to non-HTTPS URL {uri.GetLeftPart(UriPartial.Authority)}.");
 
     private sealed record TokenResponse(
-        [property: JsonPropertyName("access_token")] string AccessToken,
-        [property: JsonPropertyName("refresh_token")] string RefreshToken,
+        [property: JsonPropertyName("access_token")] string? AccessToken,
+        [property: JsonPropertyName("refresh_token")] string? RefreshToken,
         [property: JsonPropertyName("expires_in")] int ExpiresIn);
 
     private sealed record OAuthError(

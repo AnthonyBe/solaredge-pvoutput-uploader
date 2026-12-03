@@ -16,7 +16,8 @@ public static class JsonFile
     public static T? Read<T>(string path) where T : class
     {
         if (!File.Exists(path)) return null;
-        using var stream = File.OpenRead(path);
+        // Delete sharing lets another process atomically replace the file while it's being read (Windows rename rules).
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return JsonSerializer.Deserialize<T>(stream, Options);
     }
 
