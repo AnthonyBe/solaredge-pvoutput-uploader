@@ -58,6 +58,11 @@ the resolved data folder pinned in its environment. The app also locks the data
 folder down itself (owner Administrators, access Administrators and SYSTEM) when it's run elevated, and `authorize`
 won't save tokens if it can't, so they're protected before the service is installed.
 
+**Moving the data folder later:** because the service's data folder is pinned at install time, editing
+`DataDirectory` and restarting isn't enough. Stop the service, change `DataDirectory` in `uploader.json`, move the old
+folder's contents there (or run `authorize` again to start afresh), then re-run `.\install-service.ps1`. It secures the
+new folder, checks for the tokens, updates the pinned value and restarts the service.
+
 The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
 restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
 
@@ -67,7 +72,8 @@ To remove it: `.\uninstall-service.ps1`. Config, tokens and data are left in pla
 
 `uploader.json` is read from beside the exe, or from `--config <file>` or the `SOLAREDGE_UPLOADER_CONFIG` environment
 variable. Any setting can be overridden with an environment variable named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for
-example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after editing.
+example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after editing, except for `DataDirectory`
+(see [Moving the data folder later](#install)).
 
 | Setting | Default | Notes |
 |---|---|---|
