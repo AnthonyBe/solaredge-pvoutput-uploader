@@ -66,6 +66,17 @@ public static class AuthorizeCommand
             }
         }
 
+        // SolarEdge sends no state/marker back, so a redirect can't be proven to come from this run. Before replacing an
+        // existing authorisation with one for a different site, ask.
+        long? currentSite = o.SiteId;
+        try { currentSite ??= app.Tokens.Load()?.SiteId; }
+        catch (ReauthorizationRequiredException) { /* unreadable file: nothing worth keeping */ }
+        if (currentSite is { } existing && existing != siteId && !Confirm($"This approval is for SolarEdge site {siteId}, but site {existing} is configured or already authorised. Save it anyway? [y/N] "))
+        {
+            Console.Error.WriteLine("Not saved.");
+            return 1;
+        }
+
         try
         {
             var tokens = await app.OAuth.ExchangeCodeAsync(code, siteId, CancellationToken.None);
@@ -143,14 +154,31 @@ public static class AuthorizeCommand
                 continue;
             }
 
-            await RespondAsync(ctx, 200, ctx.Request.QueryString["error"] is null
-                ? "Done. You can close this tab and go back to the console."
-                : "SolarEdge reported an error; see the console.");
+            // Only a real SolarEdge redirect ends the wait: one with code and site_id, or an OAuth error. Anything else
+            // on the callback path (a reload, a bare /callback) is answered and ignored.
+            var isError = !string.IsNullOrEmpty(ctx.Request.QueryString["error"]);
+            if (!isError && !OAuthCallback.TryParse(url, out _, out _, out _, out var why))
+            {
+                await RespondAsync(ctx, 400, $"This isn't a SolarEdge sign-in redirect ({why}). Approve access in the SolarEdge tab.");
+                Console.WriteLine($"Ignored a request without a code ({why}); still waiting...");
+                continue;
+            }
+
+            await RespondAsync(ctx, 200, isError
+                ? "SolarEdge reported an error; see the console."
+                : "Done. You can close this tab and go back to the console.");
             return url;
         }
 
         Console.WriteLine("Timed out waiting for the redirect.");
         return null;
+    }
+
+    private static bool Confirm(string question)
+    {
+        Console.Write(question);
+        var answer = Console.ReadLine()?.Trim();
+        return answer is not null && (answer.Equals("y", StringComparison.OrdinalIgnoreCase) || answer.Equals("yes", StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task RespondAsync(HttpListenerContext ctx, int status, string message)

@@ -122,8 +122,12 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
 - `authorize` builds `https://connect.solaredge.com/authorize?client_id&scope&redirect_uri&state&external_id`, with
   the same random marker as `state` and `external_id`, listens on the redirect URI with `HttpListener`, and exchanges
   the code at `POST /v2/oauth2/token`. SolarEdge Connect doesn't send `state` back (its documented callback carries
-  only `code`, `site_id` and `external_id`), so a redirect is accepted if it carries the marker in either parameter
-  or no marker at all; one carrying a *different* marker (a stale tab from an earlier attempt) is ignored.
+  only `code`, `site_id` and `external_id`; in practice it returns just `code` and `site_id`), so a redirect is
+  accepted if it carries the marker in either parameter or no marker at all; one carrying a *different* marker (a
+  stale tab from an earlier attempt) is ignored, and so is any request on the callback path without a `code` and
+  `site_id` (or an OAuth `error`). Because a markerless redirect can't be tied to this run, `authorize` asks for
+  confirmation before replacing an existing authorisation (or the configured `SolarEdge.SiteId`) with one for a
+  different site.
 - Each refresh returns a new refresh token and the old one dies, so the new pair is written atomically (temp file +
   replace) before it's used. If that write fails, the pair is kept in memory, used, and saved at the next opportunity,
   unless another process has written a newer authorisation or refresh to the file in the meantime, in which case that

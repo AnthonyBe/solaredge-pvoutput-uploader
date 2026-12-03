@@ -4,8 +4,12 @@
 
 - `authorize` no longer rejects SolarEdge's redirect with "That sign-in link is from an earlier attempt".
   SolarEdge Connect doesn't send the OAuth `state` back, so `authorize` now also sends its marker as `external_id`
-  (which SolarEdge documents as echoed back). It accepts a redirect carrying either, or no marker at all, and still
-  ignores one carrying a different marker (a stale tab).
+  (which SolarEdge documents as echoed back; in practice the redirect carries only `code` and `site_id`). It accepts
+  a redirect carrying either, or no marker at all, and still ignores one carrying a different marker (a stale tab).
+- The listener ignores requests on the callback path that have no `code`/`site_id` (or OAuth `error`) and keeps
+  waiting, instead of finishing with nothing to save.
+- Because the redirect can't be tied to the current run, `authorize` asks before replacing an existing authorisation
+  (or the configured site) with one for a different site.
 
 ## 0.1.1 — 2026-12-03
 
