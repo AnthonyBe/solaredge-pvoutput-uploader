@@ -28,7 +28,7 @@ public sealed class RollingFileLoggerProvider(string directory, int keepDays) : 
             try
             {
                 Directory.CreateDirectory(directory);
-                File.AppendAllText(Path.Combine(directory, $"uploader-{now:yyyy-MM-dd}.log"), line.AppendLine().ToString());
+                File.AppendAllText(Path.Combine(directory, "uploader-" + now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".log"), line.AppendLine().ToString());
                 var today = DateOnly.FromDateTime(now);
                 if (_cleaned != today) { _cleaned = today; Cleanup(today); }
             }

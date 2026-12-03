@@ -152,24 +152,37 @@ public class SolarEdgeClientTests
     private static readonly DateTimeOffset Now = new(2026, 12, 3, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeWindow Range = new(Now.AddHours(-2), Now);
 
-    private static (SolarEdgeClient Client, CreditLedger Ledger, FakeHandler Handler) Make(TempDir dir, Func<HttpRequestMessage, string?, HttpResponseMessage> respond, long? siteOverride = null)
+    private static (SolarEdgeClient Client, CreditLedger Ledger, FakeHandler Handler, FakeTimeProvider Time) Make(TempDir dir, Func<HttpRequestMessage, string?, HttpResponseMessage> respond, long? siteOverride = null)
     {
+        // One fake clock for OAuth, the limiter and the client: nothing here waits on the real clock.
+        var time = new FakeTimeProvider(Now);
         var store = new TokenStore(dir.File("tokens.dat"), new PlainTextTokenProtector());
-        store.Save(new StoredTokens(2951500, "access", DateTimeOffset.UtcNow.AddHours(1), "refresh", DateTimeOffset.UtcNow));
+        store.Save(new StoredTokens(2951500, "access", Now.AddHours(1), "refresh", Now));
         var handler = new FakeHandler(respond);
         var http = new HttpClient(handler);
         var options = new SolarEdgeOptions { ClientId = "cid", ClientSecret = "secret", SiteId = siteOverride };
-        var oauth = new OAuthClient(http, options, store, TimeProvider.System, NullLogger.Instance);
+        var oauth = new OAuthClient(http, options, store, time, NullLogger.Instance);
         var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 3));
-        var limiter = new CallsPerMinuteLimiter(10, TimeProvider.System);
-        return (new SolarEdgeClient(http, options, oauth, ledger, limiter, TimeProvider.System, NullLogger.Instance), ledger, handler);
+        var limiter = new CallsPerMinuteLimiter(10, time);
+        return (new SolarEdgeClient(http, options, oauth, ledger, limiter, time, NullLogger.Instance), ledger, handler, time);
+    }
+
+    /// <summary>Advances fake time a second at a time until the task finishes (at most 5 fake minutes).</summary>
+    private static async Task<T> RunWithFakeTime<T>(Task<T> task, FakeTimeProvider time)
+    {
+        for (var i = 0; i < 300 && !task.IsCompleted; i++)
+        {
+            await Task.Yield();
+            time.Advance(TimeSpan.FromSeconds(1));
+        }
+        return await task;
     }
 
     [Fact]
     public async Task Telemetry_request_has_bearer_token_utc_range_and_costs_one_credit()
     {
         using var dir = new TempDir();
-        var (client, ledger, handler) = Make(dir, (_, _) => FakeHandler.Json(HttpStatusCode.OK, "{\"inverters\":{}}"));
+        var (client, ledger, handler, time) = Make(dir, (_, _) => FakeHandler.Json(HttpStatusCode.OK, "{\"inverters\":{}}"));
 
         await client.GetInverterTelemetryAsync(Range, [], CancellationToken.None);
 
@@ -184,7 +197,7 @@ public class SolarEdgeClientTests
     public async Task Serials_and_configured_site_id_shape_the_path()
     {
         using var dir = new TempDir();
-        var (client, _, handler) = Make(dir, (_, _) => FakeHandler.Json(HttpStatusCode.OK, "{}"), siteOverride: 99);
+        var (client, _, handler, _) = Make(dir, (_, _) => FakeHandler.Json(HttpStatusCode.OK, "{}"), siteOverride: 99);
 
         await client.GetInverterTelemetryAsync(Range, ["7E1234B5-67", "7E1234B5-68"], CancellationToken.None);
         await client.GetMeterTelemetryAsync(Range, CancellationToken.None);
@@ -197,7 +210,7 @@ public class SolarEdgeClientTests
     public async Task Monthly_credit_limit_429_stops_and_is_recorded()
     {
         using var dir = new TempDir();
-        var (client, ledger, handler) = Make(dir, (_, _) =>
+        var (client, ledger, handler, time) = Make(dir, (_, _) =>
         {
             var r = FakeHandler.Json(HttpStatusCode.TooManyRequests, """{"detail":"Monthly credit limit reached."}""");
             r.Headers.Add("x-ratelimit-remaining-minute", "7");
@@ -215,16 +228,16 @@ public class SolarEdgeClientTests
     {
         using var dir = new TempDir();
         var calls = 0;
-        var (client, ledger, handler) = Make(dir, (_, _) =>
+        var (client, ledger, handler, time) = Make(dir, (_, _) =>
         {
             if (calls++ > 0) return FakeHandler.Json(HttpStatusCode.OK, "{}");
             var r = FakeHandler.Json(HttpStatusCode.TooManyRequests, """{"message":"API rate limit exceeded"}""");
             r.Headers.Add("x-ratelimit-remaining-minute", "0");
-            r.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+            r.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(20));
             return r;
         });
 
-        await client.GetInverterTelemetryAsync(Range, [], CancellationToken.None);
+        await RunWithFakeTime(client.GetInverterTelemetryAsync(Range, [], CancellationToken.None), time);
 
         Assert.Equal(2, handler.Requests.Count);
         Assert.Equal(1, ledger.Used);
@@ -234,7 +247,7 @@ public class SolarEdgeClientTests
     public async Task A_401_forces_one_token_refresh_and_retries()
     {
         using var dir = new TempDir();
-        var (client, ledger, handler) = Make(dir, (req, _) => req.RequestUri!.AbsolutePath switch
+        var (client, ledger, handler, time) = Make(dir, (req, _) => req.RequestUri!.AbsolutePath switch
         {
             "/v2/oauth2/token" => FakeHandler.Json(HttpStatusCode.OK, """{"access_token":"fresh","expires_in":7200,"refresh_token":"r2"}"""),
             _ when req.Headers.Authorization!.Parameter == "access" => new HttpResponseMessage(HttpStatusCode.Unauthorized),
@@ -252,7 +265,7 @@ public class SolarEdgeClientTests
     public async Task Server_errors_are_reported_and_free()
     {
         using var dir = new TempDir();
-        var (client, ledger, _) = Make(dir, (_, _) => FakeHandler.Json(HttpStatusCode.BadRequest, """{"detail":"Range too long"}"""));
+        var (client, ledger, _, _) = Make(dir, (_, _) => FakeHandler.Json(HttpStatusCode.BadRequest, """{"detail":"Range too long"}"""));
 
         var e = await Assert.ThrowsAsync<SolarEdgeApiException>(() => client.GetInverterTelemetryAsync(Range, [], CancellationToken.None));
         Assert.Equal(HttpStatusCode.BadRequest, e.Status);
@@ -268,11 +281,14 @@ public class SolarEdgeClientTests
 
         for (var i = 0; i < 7; i++) await limiter.WaitAsync(CancellationToken.None);
         var eighth = limiter.WaitAsync(CancellationToken.None);
-        await Task.Delay(50);
         Assert.False(eighth.IsCompleted);
 
-        time.Advance(TimeSpan.FromSeconds(56));
-        await eighth.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromSeconds(50));
+        await Task.Yield();
+        Assert.False(eighth.IsCompleted);   // still the same clock minute
+
+        time.Advance(TimeSpan.FromSeconds(6));
+        await eighth;
         Assert.True(eighth.IsCompletedSuccessfully);
     }
 }

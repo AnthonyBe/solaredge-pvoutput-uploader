@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using SolarEdgeUploader.Core.Data;
 
@@ -26,7 +27,8 @@ public sealed record StoredTokens(
     DateTimeOffset RefreshTokenIssuedUtc);
 
 /// <summary>
-/// Persists tokens. SolarEdge rotates the refresh token on every refresh and the old one stops working at once,
+/// Persists tokens. An unreadable file (wrong machine, corrupted) is reported as
+/// <see cref="ReauthorizationRequiredException"/>, so <c>authorize</c> can simply replace it. SolarEdge rotates the refresh token on every refresh and the old one stops working at once,
 /// so the new pair is written (atomically) before it is used. Losing it means running <c>authorize</c> again.
 /// </summary>
 public sealed class TokenStore(string path, ITokenProtector protector)
@@ -40,8 +42,17 @@ public sealed class TokenStore(string path, ITokenProtector protector)
         lock (_gate)
         {
             if (!File.Exists(path)) return null;
-            var plain = protector.Unprotect(File.ReadAllBytes(path));
-            return JsonSerializer.Deserialize<StoredTokens>(plain, JsonFile.Options);
+            try
+            {
+                var plain = protector.Unprotect(File.ReadAllBytes(path));
+                return JsonSerializer.Deserialize<StoredTokens>(plain, JsonFile.Options)
+                       ?? throw new JsonException("empty token file");
+            }
+            catch (Exception e) when (e is CryptographicException or JsonException)
+            {
+                // e.g. copied from another PC (DPAPI is per machine) or corrupted. 'authorize' replaces it.
+                throw new ReauthorizationRequiredException($"Couldn't read the SolarEdge tokens in {path} ({e.Message}). Run 'SolarEdgeUploader.exe authorize' again.");
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 using SolarEdgeUploader.Core.Budget;
 using SolarEdgeUploader.Core.Config;
 using SolarEdgeUploader.Core.Data;
+using SolarEdgeUploader.Core.SolarEdge;
 using SolarEdgeUploader.Core.Time;
 using static SolarEdgeUploader.Core.Tests.TestSupport;
 
@@ -127,7 +128,7 @@ public class PollPlannerTests
         using (dir)
         {
             var plan = planner.Plan(Local(2026, 12, 1, 23), ledger);
-            Assert.Equal(SydneyDays.Daylight(new DateOnly(2026, 12, 2))!.Value.Start, plan.NextPollUtc);
+            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single().Start, plan.NextPollUtc);
         }
     }
 
@@ -149,14 +150,17 @@ public class PollPlannerTests
         var (planner, ledger, dir) = Make(new BudgetOptions());
         using (dir)
         {
-            var end = SydneyDays.Daylight(new DateOnly(2026, 12, 1))!.Value.End;
+            var end = SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 1)).Single().End;
+            var lastBlockEnd = TelemetryParser.CeilToQuarterHour(end);
+            Assert.NotEqual(end, lastBlockEnd);   // the window doesn't end on a quarter hour
+
             ledger.RecordPoll(end - TimeSpan.FromMinutes(5));
             var plan = planner.Plan(end - TimeSpan.FromMinutes(4), ledger);
-            Assert.Equal(end, plan.NextPollUtc);
+            Assert.Equal(lastBlockEnd, plan.NextPollUtc);   // once the window's last 15-minute block has finished
             Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
 
-            ledger.RecordPoll(end);
-            Assert.Equal(SydneyDays.Daylight(new DateOnly(2026, 12, 2))!.Value.Start, planner.Plan(end + TimeSpan.FromMinutes(1), ledger).NextPollUtc);
+            ledger.RecordPoll(lastBlockEnd);
+            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single().Start, planner.Plan(lastBlockEnd + TimeSpan.FromMinutes(1), ledger).NextPollUtc);
         }
     }
 
@@ -169,7 +173,7 @@ public class PollPlannerTests
             ledger.RecordCall(1700);
             var plan = planner.Plan(Local(2026, 12, 20, 10), ledger);
             Assert.True(plan.BudgetExhausted);
-            Assert.Equal(SydneyDays.Daylight(new DateOnly(2027, 1, 1))!.Value.Start, plan.NextPollUtc);
+            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2027, 1, 1)).Single().Start, plan.NextPollUtc);
         }
     }
 
@@ -210,7 +214,7 @@ public class CoveragePlannerTests
     private static CoveragePlanner Planner(int backfillDays = 0, bool donation = false) =>
         new(SydneyDays, new BudgetOptions { InitialBackfillDays = backfillDays }, new PvOutputOptions { DonationMode = donation });
 
-    private static TimeWindow DaylightOf(int month, int day) => SydneyDays.Daylight(new DateOnly(2026, month, day))!.Value;
+    private static TimeWindow DaylightOf(int month, int day) => SydneyDays.DaylightPeriods(new DateOnly(2026, month, day)).Single();
 
     [Fact]
     public void First_run_fetches_today_from_the_start_of_daylight()
@@ -233,7 +237,7 @@ public class CoveragePlannerTests
     [Fact]
     public void The_overnight_gap_is_skipped_and_yesterdays_overlap_is_not_refetched()
     {
-        var yesterdayEnd = TelemetryAligned(DaylightOf(12, 2).End);
+        var yesterdayEnd = FinalPollCoverage(DaylightOf(12, 2).End);
         var now = DaylightOf(12, 3).Start + TimeSpan.FromMinutes(20);
         var r = Planner().Plan(now, yesterdayEnd).Single();
         Assert.Equal(DaylightOf(12, 3).Start, r.Start);
@@ -247,10 +251,10 @@ public class CoveragePlannerTests
 
         Assert.All(r, w => Assert.True(w.Length <= CoveragePlanner.MaxRequestSpan));
         Assert.Equal(Local(2026, 12, 1, 11, 30), r[0].Start);          // overlap before the last fetch
-        Assert.Equal(DaylightOf(12, 1).End, r[0].End);
+        Assert.Equal(TelemetryParser.CeilToQuarterHour(DaylightOf(12, 1).End), r[0].End);   // to the end of the last block
         Assert.Equal(DaylightOf(12, 2).Start, r[1].Start);              // 15+ hours of summer daylight: two chunks
         Assert.Equal(DaylightOf(12, 2).Start + CoveragePlanner.MaxRequestSpan, r[2].Start);
-        Assert.Equal(DaylightOf(12, 2).End, r[2].End);
+        Assert.Equal(TelemetryParser.CeilToQuarterHour(DaylightOf(12, 2).End), r[2].End);
         Assert.Equal(DaylightOf(12, 3).Start, r[3].Start);
         Assert.Equal(now, r[3].End);
     }
@@ -277,12 +281,13 @@ public class CoveragePlannerTests
     public void Nothing_is_requested_at_night()
     {
         var evening = Local(2026, 12, 3, 23);
-        Assert.Empty(Planner().Plan(evening, TelemetryAligned(DaylightOf(12, 3).End)));
+        Assert.Empty(Planner().Plan(evening, FinalPollCoverage(DaylightOf(12, 3).End)));
     }
 
     [Fact]
     public void Covered_after_fetch_rewinds_to_the_window_in_progress() =>
         Assert.Equal(Local(2026, 12, 3, 11, 15), CoveragePlanner.CoveredAfterFetch(Local(2026, 12, 3, 11, 22)));
 
-    private static DateTimeOffset TelemetryAligned(DateTimeOffset t) => CoveragePlanner.CoveredAfterFetch(t);
+    /// <summary>Coverage after the day's final poll, made once the window's last 15-minute block has finished.</summary>
+    private static DateTimeOffset FinalPollCoverage(DateTimeOffset windowEnd) => TelemetryParser.CeilToQuarterHour(windowEnd);
 }

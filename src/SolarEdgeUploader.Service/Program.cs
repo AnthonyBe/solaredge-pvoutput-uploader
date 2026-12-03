@@ -46,9 +46,20 @@ builder.Services.AddSingleton(sp => new AppServices(options, sp.GetRequiredServi
 switch (command)
 {
     case "run":
+    {
         builder.Services.AddHostedService<UploaderWorker>();
-        await builder.Build().RunAsync();
-        return 0;
+        using var host = builder.Build();
+        if (host.Services.GetRequiredService<AppServices>().SiteId is null)
+        {
+            // Fetched data is kept per SolarEdge site, so there's nothing sensible to run until a site is authorised.
+            host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup")
+                .LogCritical("No SolarEdge authorisation found. Run 'SolarEdgeUploader.exe authorize' first, then start the service.");
+            return 3;
+        }
+        await host.RunAsync();
+        // Non-zero when the worker failed, so Windows' restart-on-failure actions apply.
+        return UploaderWorker.Failed ? 1 : 0;
+    }
     case "authorize":
     {
         using var host = builder.Build();

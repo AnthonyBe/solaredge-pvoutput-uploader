@@ -43,12 +43,33 @@ public class TelemetryParserTests
     }
 
     [Theory]
-    [InlineData("{}")]
     [InlineData("{\"inverters\": {}}")]
-    [InlineData("{\"inverters\": null}")]
-    [InlineData("{\"inverters\": {\"X\": {\"energy\": {\"values\": [{\"timestamp\": \"bad\", \"value\": 1}]}}}}")]
-    public void Empty_or_malformed_series_give_no_buckets(string json) =>
+    [InlineData("{\"inverters\": {\"X\": {}}}")]
+    [InlineData("{\"inverters\": {\"X\": {\"energy\": null}}}")]
+    [InlineData("{\"inverters\": {\"X\": {\"energy\": {\"values\": [{\"timestamp\": \"bad\", \"value\": 1}, null, 5]}}}}")]
+    public void A_valid_response_without_usable_values_gives_no_buckets(string json) =>
         Assert.Empty(TelemetryParser.ParseInverters(json, []));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{\"inverters\": {\"X\": {\"energy\": {\"values\": [")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("{\"inverters\": null}")]
+    [InlineData("{\"inverters\": {\"X\": null}}")]
+    [InlineData("{\"inverters\": {\"X\": {\"energy\": 5}}}")]
+    [InlineData("{\"inverters\": {\"X\": {\"energy\": {\"values\": {}}}}}")]
+    public void Malformed_responses_fail_the_poll_instead_of_looking_empty(string json)
+    {
+        var e = Assert.Throws<SolarEdgeApiException>(() => TelemetryParser.ParseInverters(json, []));
+        Assert.Contains("Unexpected SolarEdge telemetry response", e.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"meters\": {\"M\": null}}")]
+    public void Malformed_meter_responses_also_fail(string json) =>
+        Assert.Throws<SolarEdgeApiException>(() => TelemetryParser.ParseMeters(json));
 
     [Fact]
     public void Off_grid_timestamps_are_aligned_to_the_quarter_hour()

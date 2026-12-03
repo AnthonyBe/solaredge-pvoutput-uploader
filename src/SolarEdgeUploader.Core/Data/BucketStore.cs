@@ -62,5 +62,5 @@ public sealed class BucketStore(string directory, DaylightWindows days)
     private Dictionary<DateTimeOffset, Bucket> LoadLocked(DateOnly date) =>
         (JsonFile.Read<List<Bucket>>(PathFor(date)) ?? []).ToDictionary(b => b.StartUtc);
 
-    private string PathFor(DateOnly date) => Path.Combine(directory, $"{Prefix}{date:yyyy-MM-dd}.json");
+    private string PathFor(DateOnly date) => Path.Combine(directory, Prefix + date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".json");
 }

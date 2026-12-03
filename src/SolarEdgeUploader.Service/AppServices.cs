@@ -1,3 +1,4 @@
+using System.Security.AccessControl;
 using SolarEdgeUploader.Core.Budget;
 using SolarEdgeUploader.Core.Config;
 using SolarEdgeUploader.Core.Data;
@@ -21,31 +22,68 @@ public sealed class AppServices : IDisposable
         Days = new DaylightWindows(options.Location, zone);
         var data = options.DataDirectory;
         Directory.CreateDirectory(data);
+        var log = loggers.CreateLogger("Setup");
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                SecureDirectory.Restrict(data);
+                DataDirectorySecured = true;
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or InvalidOperationException)
+            {
+                log.LogWarning("Couldn't restrict {Data} to Administrators and SYSTEM ({Message}). Run from an elevated prompt.", data, e.Message);
+            }
+        }
 
-        _http = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(15) }) { Timeout = TimeSpan.FromSeconds(60) };
+        // No automatic redirects: a redirect must never carry the PVOutput API key or SolarEdge tokens to another origin.
+        _http = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(15), AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(60),
+        };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"SolarEdgeUploader/{typeof(AppServices).Assembly.GetName().Version?.ToString(3)}");
 
         ITokenProtector protector = OperatingSystem.IsWindows() ? new DpapiTokenProtector() : new PlainTextTokenProtector();
         Tokens = new TokenStore(Path.Combine(data, "tokens.dat"), protector);
+        if (options.SolarEdge.SiteId is { } configuredSite)
+        {
+            SiteId = configuredSite;
+        }
+        else
+        {
+            try { SiteId = Tokens.Load()?.SiteId; }
+            catch (ReauthorizationRequiredException e) { log.LogWarning("{Message}", e.Message); }
+        }
         Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()));
 
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));
         OAuth.Refreshed += () => Ledger.RecordTokenRefresh(options.Budget.CountTokenRefreshes);
         Limiter = new CallsPerMinuteLimiter(options.Budget.Limits.CallsPerMinute, time);
-        SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"));
+        SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"), SiteId);
         PvOutput = new PvOutputClient(_http, options.PvOutput);
 
-        Buckets = new BucketStore(Path.Combine(data, "buckets"), Days);
-        Coverage = new CoverageState(Path.Combine(data, "coverage.json"));
-        Sent = new SentLog(Path.Combine(data, "sent.json"));
+        // Fetched data belongs to one SolarEdge site and the sent log to one PVOutput system, so changing either
+        // in the config starts fresh instead of mixing them up.
+        var siteDir = Path.Combine(data, SiteId is { } site ? $"site-{site}" : "site-unauthorised");
+        var pvo = new Uri(options.PvOutput.ServiceUrl);
+        var pvoDir = Path.Combine(data, $"pvoutput-{pvo.Host}-{options.PvOutput.SystemId}");
+        Buckets = new BucketStore(Path.Combine(siteDir, "buckets"), Days);
+        Coverage = new CoverageState(Path.Combine(siteDir, "coverage.json"));
+        Sent = new SentLog(Path.Combine(pvoDir, "sent.json"));
         Planner = new PollPlanner(options.Budget, options.SolarEdge, Days);
         Slots = new SlotBuilder(Days, options.PvOutput.StatusIntervalMinutes, options.SolarEdge.UploadVoltage, options.SolarEdge.UploadConsumption);
         Uploader = new StatusUploader(PvOutput, Sent, options.PvOutput, time, loggers.CreateLogger("PVOutput"));
         Engine = new UploaderEngine(options, SolarEdge, Buckets, Coverage, new CoveragePlanner(Days, options.Budget, options.PvOutput),
-            Slots, Uploader, Sent, Ledger, Planner, Days, time, loggers.CreateLogger("Engine"));
+            Slots, Uploader, Sent, Ledger, Days, time, loggers.CreateLogger("Engine"));
     }
 
     public UploaderOptions Options { get; }
+
+    /// <summary>True when the data folder's owner and ACL were set to Administrators/SYSTEM (Windows, elevated).</summary>
+    public bool DataDirectorySecured { get; }
+
+    /// <summary>The SolarEdge site (config, else the authorised one); null before <c>authorize</c>.</summary>
+    public long? SiteId { get; }
     public TimeProvider Time { get; }
     public DaylightWindows Days { get; }
     public TokenStore Tokens { get; }

@@ -11,6 +11,13 @@ namespace SolarEdgeUploader.Core.SolarEdge;
 /// <summary>SolarEdge returned "Monthly credit limit reached". Retrying won't help until the cycle resets.</summary>
 public sealed class CreditLimitReachedException(string message) : Exception(message);
 
+/// <summary>
+/// The authorised SolarEdge site is no longer the one this process started with (someone ran <c>authorize</c> for
+/// another site). Data is kept per site, so the process must restart to switch.
+/// </summary>
+public sealed class SiteChangedException(long startedWith, long nowAuthorised)
+    : Exception($"The authorised SolarEdge site changed from {startedWith} to {nowAuthorised}. Restarting to switch sites.");
+
 /// <summary>A SolarEdge API call failed.</summary>
 public sealed class SolarEdgeApiException(HttpStatusCode? status, string message) : Exception(message)
 {
@@ -37,7 +44,8 @@ public sealed class SolarEdgeClient(
     CreditLedger ledger,
     CallsPerMinuteLimiter limiter,
     TimeProvider time,
-    ILogger logger) : ISolarEdgeApi
+    ILogger logger,
+    long? pinnedSiteId = null) : ISolarEdgeApi
 {
     public Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct) =>
         GetAsync(serials.Count == 0
@@ -54,10 +62,11 @@ public sealed class SolarEdgeClient(
         {
             var (token, siteId) = await oauth.GetAccessTokenAsync(forceRefresh: false, ct);
             var site = options.SiteId ?? siteId;
+            if (pinnedSiteId is { } pinned && site != pinned) throw new SiteChangedException(pinned, site);
             var url = $"{options.ApiBaseUrl.TrimEnd('/')}/sites/{site}/{path}?from={Format(range.Start)}&to={Format(range.End)}&resolution=QUARTER_HOUR";
 
             await limiter.WaitAsync(ct);
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(HttpMethod.Get, OAuthClient.RequireHttps(new Uri(url)));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 

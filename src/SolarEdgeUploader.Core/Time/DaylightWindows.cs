@@ -34,17 +34,43 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
         return new DateTimeOffset(local, zone.GetUtcOffset(local)).ToUniversalTime();
     }
 
-    /// <summary>Sunrise minus padding to sunset plus padding, clipped to the local day. Null if the sun never rises.</summary>
-    public TimeWindow? Daylight(DateOnly date)
+    /// <summary>
+    /// Every daylight period (sunrise minus padding to sunset plus padding) that overlaps the local day, clipped to the
+    /// day, in time order. Empty if the sun never rises.
+    /// </summary>
+    /// <remarks>
+    /// A local day can overlap two separate daylight periods: at high latitudes in summer the padded evening of the
+    /// previous solar day can run past local midnight, and where the time zone is far from the longitude (e.g. UTC+14
+    /// at 157°W) the solar date is a day out from the civil date. So the neighbouring dates' sun times are checked
+    /// too, and each overlap is kept separately; the night between them is not included.
+    /// </remarks>
+    public IReadOnlyList<TimeWindow> DaylightPeriods(DateOnly date)
     {
         var day = LocalDay(date);
-        var sun = SunCalculator.Calculate(date, location.Latitude, location.Longitude);
-        if (sun.IsAlwaysUp) return day;
-        if (sun.Sunrise is not { } rise || sun.Sunset is not { } set) return null;
         var pad = TimeSpan.FromMinutes(location.DaylightPaddingMinutes);
-        return new TimeWindow(rise - pad, set + pad).Intersect(day);
+        var overlaps = new List<TimeWindow>();
+        for (var offset = -1; offset <= 1; offset++)
+        {
+            var sun = SunCalculator.Calculate(date.AddDays(offset), location.Latitude, location.Longitude);
+            // Only this date's own midnight sun makes the whole local day daylight. A neighbouring always-up date adds
+            // nothing: this date's own sunrise/sunset already bound its daylight, and its night must stay out.
+            if (sun.IsAlwaysUp && offset == 0) return [day];
+            if (sun.Sunrise is { } rise && sun.Sunset is { } set && new TimeWindow(rise - pad, set + pad).Intersect(day) is { } overlap)
+                overlaps.Add(overlap);
+        }
+
+        // Merge periods that touch or overlap (e.g. padding that bridges a very short night).
+        var merged = new List<TimeWindow>();
+        foreach (var w in overlaps.OrderBy(w => w.Start))
+        {
+            if (merged.Count > 0 && w.Start <= merged[^1].End)
+                merged[^1] = new TimeWindow(merged[^1].Start, w.End > merged[^1].End ? w.End : merged[^1].End);
+            else
+                merged.Add(w);
+        }
+        return merged;
     }
 
-    /// <summary>The window in which polls are scheduled on a date: daylight, or the whole day.</summary>
-    public TimeWindow? PollingWindow(DateOnly date, bool daylightOnly) => daylightOnly ? Daylight(date) : LocalDay(date);
+    /// <summary>The windows in which polls are scheduled on a date: the daylight periods, or the whole day.</summary>
+    public IReadOnlyList<TimeWindow> PollingWindows(DateOnly date, bool daylightOnly) => daylightOnly ? DaylightPeriods(date) : [LocalDay(date)];
 }

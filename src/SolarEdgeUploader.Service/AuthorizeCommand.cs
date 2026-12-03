@@ -20,6 +20,15 @@ public static class AuthorizeCommand
         var o = app.Options.SolarEdge;
         long siteId;
 
+        // The tokens are decryptable by any account that can read the file, so never save them into a folder that
+        // couldn't be locked down.
+        if (OperatingSystem.IsWindows() && !app.DataDirectorySecured)
+        {
+            Console.Error.WriteLine($"Couldn't restrict {app.Options.DataDirectory} to Administrators and SYSTEM, so the tokens won't be saved there.");
+            Console.Error.WriteLine("Run 'authorize' from an elevated (Administrator) prompt.");
+            return 1;
+        }
+
         if (code is not null)
         {
             // Manual mode: authorize --code <code> --site <site id>
@@ -39,7 +48,7 @@ public static class AuthorizeCommand
             Console.WriteLine();
             TryOpenBrowser(url);
 
-            var callback = await WaitForCallbackAsync(o.RedirectUri);
+            var callback = await WaitForCallbackAsync(o.RedirectUri, state);
             if (callback is null)
             {
                 Console.WriteLine("Paste the full address your browser ended up on after approving (it contains code=...):");
@@ -66,6 +75,12 @@ public static class AuthorizeCommand
             Console.WriteLine("Next: run 'SolarEdgeUploader.exe test', then install the service.");
             return 0;
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Couldn't save the tokens to {app.Tokens.Path}: {e.Message}");
+            Console.Error.WriteLine("Run 'authorize' again from an elevated (Administrator) prompt.");
+            return 1;
+        }
         catch (Exception e) when (e is OAuthErrorException or HttpRequestException)
         {
             Console.Error.WriteLine($"SolarEdge didn't accept the code: {e.Message}");
@@ -74,7 +89,7 @@ public static class AuthorizeCommand
         }
     }
 
-    private static async Task<string?> WaitForCallbackAsync(string redirectUri)
+    private static async Task<string?> WaitForCallbackAsync(string redirectUri, string expectedState)
     {
         var uri = new Uri(redirectUri);
         if (uri.Scheme != Uri.UriSchemeHttp || !uri.IsLoopback)
@@ -117,18 +132,37 @@ public static class AuthorizeCommand
                 continue;
             }
 
-            var body = Encoding.UTF8.GetBytes(
-                "<!doctype html><title>SolarEdge Uploader</title><body style=\"font-family:sans-serif\">" +
-                "<h2>Done</h2><p>You can close this tab and go back to the console.</p></body>");
-            ctx.Response.ContentType = "text/html; charset=utf-8";
-            ctx.Response.ContentLength64 = body.Length;
-            await ctx.Response.OutputStream.WriteAsync(body);
-            ctx.Response.Close();
-            return ctx.Request.Url?.ToString();
+            // A redirect from an older attempt (e.g. a stale browser tab) carries a different state: ignore it and keep
+            // listening for this run's.
+            var url = ctx.Request.Url?.ToString();
+            var state = ctx.Request.QueryString["state"];
+            if (state != expectedState)
+            {
+                await RespondAsync(ctx, 400, "That sign-in link is from an earlier attempt. Use the one the console just opened.");
+                Console.WriteLine("Ignored a redirect from an earlier attempt; still waiting...");
+                continue;
+            }
+
+            await RespondAsync(ctx, 200, ctx.Request.QueryString["error"] is null
+                ? "Done. You can close this tab and go back to the console."
+                : "SolarEdge reported an error; see the console.");
+            return url;
         }
 
         Console.WriteLine("Timed out waiting for the redirect.");
         return null;
+    }
+
+    private static async Task RespondAsync(HttpListenerContext ctx, int status, string message)
+    {
+        var body = Encoding.UTF8.GetBytes(
+            "<!doctype html><title>SolarEdge Uploader</title><body style=\"font-family:sans-serif\"><p>" +
+            WebUtility.HtmlEncode(message) + "</p></body>");
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "text/html; charset=utf-8";
+        ctx.Response.ContentLength64 = body.Length;
+        await ctx.Response.OutputStream.WriteAsync(body);
+        ctx.Response.Close();
     }
 
     private static void TryOpenBrowser(string url)

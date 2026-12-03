@@ -10,24 +10,7 @@ public static class Commands
     /// <summary>Checks PVOutput credentials and does one SolarEdge read of the last two hours. Uploads nothing.</summary>
     public static async Task<int> TestAsync(AppServices app, bool skipSolarEdge)
     {
-        var ok = true;
-        try
-        {
-            var system = await app.PvOutput.GetSystemAsync(CancellationToken.None);
-            var f = system.Split(';')[0].Split(',');
-            Console.WriteLine($"PVOutput OK: system '{f[0]}' ({(f.Length > 1 ? f[1] : "?")} W).");
-            if (f.Length > 15 && int.TryParse(f[15], NumberStyles.Integer, CultureInfo.InvariantCulture, out var interval) && interval != app.Options.PvOutput.StatusIntervalMinutes)
-            {
-                Console.WriteLine($"  WARNING: PVOutput's status interval is {interval} min but PvOutput.StatusIntervalMinutes is {app.Options.PvOutput.StatusIntervalMinutes}.");
-                ok = false;
-            }
-        }
-        catch (HttpRequestException e)
-        {
-            Console.Error.WriteLine($"PVOutput FAILED: {e.Message}");
-            ok = false;
-        }
-
+        var ok = await TestPvOutputAsync(app);
         if (skipSolarEdge) return ok ? 0 : 1;
 
         try
@@ -39,7 +22,8 @@ public static class Commands
             var buckets = TelemetryParser.ParseInverters(json, app.Options.SolarEdge.InverterSerials);
             Console.WriteLine($"SolarEdge OK: {buckets.Count} 15-minute values.");
             foreach (var b in buckets)
-                Console.WriteLine($"  {TimeZoneInfo.ConvertTime(b.StartUtc, app.Days.Zone):yyyy-MM-dd HH:mm}  {b.EnergyWh,8:0.#} Wh  {b.PowerW,8:0} W  {b.VoltageV,6:0.0} V");
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"  {TimeZoneInfo.ConvertTime(b.StartUtc, app.Days.Zone):yyyy-MM-dd HH:mm}  {b.EnergyWh,8:0.#} Wh  {b.PowerW,8:0} W  {b.VoltageV,6:0.0} V"));
 
             var date = app.Days.LocalDate(now);
             var preview = app.Slots.Build(date, buckets, now).TakeLast(6).ToList();
@@ -49,13 +33,47 @@ public static class Commands
                 preview.ForEach(s => Console.WriteLine("  " + s.ToBatchEntry()));
             }
         }
-        catch (Exception e) when (e is SolarEdgeApiException or ReauthorizationRequiredException or CreditLimitReachedException or HttpRequestException)
+        catch (Exception e) when (e is SolarEdgeApiException or ReauthorizationRequiredException or CreditLimitReachedException
+                                       or HttpRequestException or OAuthErrorException or TaskCanceledException or IOException)
         {
-            Console.Error.WriteLine($"SolarEdge FAILED: {e.Message}");
+            // These messages never include tokens or the client secret.
+            Console.Error.WriteLine($"SolarEdge FAILED: {(e is TaskCanceledException ? "timed out" : e.Message)}");
             ok = false;
         }
 
         return ok ? 0 : 1;
+    }
+
+    private static async Task<bool> TestPvOutputAsync(AppServices app)
+    {
+        string system;
+        try
+        {
+            system = await app.PvOutput.GetSystemAsync(CancellationToken.None);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            Console.Error.WriteLine($"PVOutput FAILED: {(e is TaskCanceledException ? "timed out" : e.Message)}");
+            return false;
+        }
+
+        // getsystem.jsp: name,size,postcode,panels,panel power,panel brand,inverters,inverter power,inverter brand,
+        // orientation,tilt,shade,install date,latitude,longitude,status interval,...
+        var f = system.Split(';')[0].Split(',');
+        if (f.Length < 16 || string.IsNullOrWhiteSpace(f[0])
+            || !int.TryParse(f[15], NumberStyles.Integer, CultureInfo.InvariantCulture, out var interval))
+        {
+            Console.Error.WriteLine("PVOutput FAILED: getsystem.jsp didn't return the system details (name and status interval).");
+            return false;
+        }
+
+        Console.WriteLine($"PVOutput OK: system '{f[0]}' ({f[1]} W), {interval}-minute status interval.");
+        if (interval != app.Options.PvOutput.StatusIntervalMinutes)
+        {
+            Console.Error.WriteLine($"  PVOutput's status interval is {interval} min but PvOutput.StatusIntervalMinutes is {app.Options.PvOutput.StatusIntervalMinutes}. Make them match.");
+            return false;
+        }
+        return true;
     }
 
     public static int Status(AppServices app)
@@ -65,22 +83,29 @@ public static class Commands
         var limits = app.Options.Budget.Limits;
         app.Ledger.Roll(app.Days.LocalDate(now));
         var plan = app.Planner.Plan(now, app.Ledger);
-        var tokens = app.Tokens.Load();
+        StoredTokens? tokens = null;
+        string? tokenProblem = null;
+        try { tokens = app.Tokens.Load(); }
+        catch (ReauthorizationRequiredException e) { tokenProblem = e.Message; }
 
         Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min)");
-        Console.WriteLine($"Billing cycle:     {app.Ledger.CycleStart:yyyy-MM-dd} to {app.Ledger.NextCycleStart:yyyy-MM-dd}");
+        Console.WriteLine($"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)}");
         Console.WriteLine($"Credits used:      {app.Ledger.Used} of {app.Planner.PlannedCredits} planned ({app.Ledger.TokenRefreshes} token refreshes){(app.Ledger.LimitReached ? "  LIMIT REACHED" : "")}");
         Console.WriteLine($"Last poll:         {Local(app.Ledger.LastPollUtc, zone)}");
         Console.WriteLine($"Next poll:         {Local(plan.NextPollUtc, zone)} ({plan.Reason})");
-        Console.WriteLine($"Fetched up to:     {Local(app.Coverage.CoveredUntilUtc, zone)}");
+        Console.WriteLine($"Generation up to:  {Local(app.Coverage.GenerationCoveredUntilUtc, zone)}");
+        if (app.Options.SolarEdge.UploadConsumption)
+            Console.WriteLine($"Consumption up to: {Local(app.Coverage.ConsumptionCoveredUntilUtc, zone)}");
         Console.WriteLine($"Statuses tracked:  {app.Sent.Count}");
         Console.WriteLine(tokens is null
-            ? "SolarEdge access:  not authorised; run 'authorize'"
+            ? $"SolarEdge access:  {tokenProblem ?? "not authorised; run 'authorize'"}"
             : $"SolarEdge access:  site {tokens.SiteId}, refresh token issued {Local(tokens.RefreshTokenIssuedUtc, zone)} (expires after 14 days unused)");
-        var sun = app.Days.Daylight(app.Days.LocalDate(now));
-        if (sun is { } w) Console.WriteLine($"Today's window:    {Local(w.Start, zone)} to {Local(w.End, zone)}");
+        foreach (var w in app.Days.DaylightPeriods(app.Days.LocalDate(now)))
+            Console.WriteLine($"Today's daylight:  {Local(w.Start, zone)} to {Local(w.End, zone)}");
         return 0;
     }
+
+    private static string Date(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     private static string Local(DateTimeOffset? utc, TimeZoneInfo zone) =>
         utc is { } t ? TimeZoneInfo.ConvertTime(t, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "never";

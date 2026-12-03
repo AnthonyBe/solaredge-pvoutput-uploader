@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.1.1 — 2026-12-03
+
+Fixes from the CodeRabbit review of 0.1.0 (which was never tagged). First release.
+
+### Credits and data
+- Credit ledger updates are serialised across processes, and a billing cycle already started by another process is
+  no longer reset.
+- Generation and consumption have separate fetch cursors: a failed meter call no longer causes the inverter range to
+  be fetched (and paid for) again.
+- Consumption (`UploadConsumption`) now covers whole days, night included; generation stays daylight-only.
+- The last 15-minute block of each day is fetched once complete (the final daily poll waits for it), instead of being
+  skipped when it was still running at the previous poll.
+- `OverlapMinutes` is limited to 0–120 and `MaxCallsPerPoll` must cover a whole poll, so catch-up always progresses.
+- Malformed SolarEdge telemetry fails the poll (and is retried) instead of looking like "no data" or stopping the
+  service.
+- Daylight windows are right for zones far from their longitude (e.g. UTC+14 at 157°W).
+- Data is kept per SolarEdge site (`site-<id>\`) and the sent log per PVOutput system (`pvoutput-<host>-<system>\`).
+
+### PVOutput
+- Only statuses PVOutput confirms are recorded as sent; a 404 or other unexpected reply leaves them pending instead of
+  skipping them.
+- Dry runs no longer mark statuses as sent.
+- A batch split interrupted by the hourly cap resumes where it left off; a failed `sent.json` write is retried without
+  re-sending.
+- Status keys and file names always use the Gregorian calendar, whatever the PC's culture.
+
+### SolarEdge sign-in
+- A rotated token that can't be saved is kept in memory and saved later, rather than lost.
+- Token refreshes run under a cross-process lock, so `test` or a re-run `authorize` can't race the service.
+- Temporary token-endpoint errors, timeouts and unreadable replies are retried instead of stopping the service.
+- `authorize` ignores redirects from stale browser tabs and keeps waiting for the current one.
+
+### Security
+- No HTTP redirects are followed, and credential-bearing URLs must be `https://`.
+- The data folder is locked to Administrators and SYSTEM by the app whenever it runs elevated.
+- `install-service.ps1` replaces (not just adds to) the permissions on the config and data folder, using SIDs, applies
+  them to existing files, honours the config/data-folder overrides, and stops on any failed step.
+
+### Service and scripts
+- `install-service.ps1` works in Windows PowerShell 5.1 (delayed start set with `sc.exe`) and refuses to install
+  before `authorize`; `uninstall-service.ps1` reports failures.
+- The service exits non-zero on a fatal error (and when not authorised), so restart-on-failure applies.
+- Data fetched before a credit-limit or re-authorise error is still uploaded.
+- `test` fails clearly on timeouts, OAuth errors, missing PVOutput system details or a status-interval mismatch.
+
+### Repository
+- Dependabot version updates for NuGet and GitHub Actions (weekly, grouped).
+
+### Second review round
+- Every daylight period that overlaps a local day is fetched and polled (e.g. Fairbanks at midsummer has two), never
+  the night between them.
+- Uploads stay strictly oldest-first after a pass stops part-way.
+- An unsaved refreshed token no longer overwrites a newer authorisation written by another process; reading a valid
+  access token no longer waits for the cross-process lock.
+- Authorising a different site while the service runs stops it (and Windows restarts it on the new site) instead of
+  mixing the two sites' data.
+- The app makes Administrators the owner of the data folder; `authorize` refuses to save tokens if the folder can't be
+  locked down.
+- Fatal errors are reported to the Service Control Manager as a non-zero exit code, and the installer sets the
+  failure-actions flag, so restart-on-failure really applies.
+- The installer always passes `--config` and pins the resolved data folder in the service's environment.
+
+### Third review round
+- A neighbouring date's midnight sun no longer turns a date's night into daylight; `DaylightPaddingMinutes` must be
+  0–180.
+- An unreadable `tokens.dat` (e.g. copied from another PC) now asks for `authorize` instead of crashing every command.
+- `DataDirectory` and `LogDirectory` must be full paths (a service doesn't start in the exe's folder).
+- The installer makes Administrators the owner of everything already in the data folder and shows `icacls`' output
+  if a file can't be fixed.
+
 ## 0.1.0 — 2026-12-03
 
 First version. Replaces PVOutput's SolarEdge Auto Uploader, which stopped working when SolarEdge retired the v1 API.

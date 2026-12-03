@@ -21,7 +21,11 @@ public interface IPvOutputApi
 /// <summary>PVOutput r2 API. The API key goes in headers on a POST, never in a URL.</summary>
 public sealed class PvOutputClient(HttpClient http, PvOutputOptions options) : IPvOutputApi
 {
-    private Uri Endpoint(string page) => new(new Uri(options.ServiceUrl.TrimEnd('/') + "/"), "service/r2/" + page);
+    private Uri Endpoint(string page)
+    {
+        var uri = new Uri(new Uri(options.ServiceUrl.TrimEnd('/') + "/"), "service/r2/" + page);
+        return uri.Scheme == Uri.UriSchemeHttps ? uri : throw new InvalidOperationException("PvOutput.ServiceUrl must be https:// (it carries the API key).");
+    }
 
     private HttpRequestMessage Request(HttpMethod method, string page, HttpContent? content = null)
     {
@@ -64,8 +68,9 @@ public sealed class PvOutputClient(HttpClient http, PvOutputOptions options) : I
                     => BatchResult.Failed(BatchOutcome.RateLimited, body),
                 HttpStatusCode.TooManyRequests => BatchResult.Failed(BatchOutcome.RateLimited, body),
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => BatchResult.Failed(BatchOutcome.Unauthorized, body),
-                >= HttpStatusCode.InternalServerError => BatchResult.Failed(BatchOutcome.ConnectionError, $"{(int)resp.StatusCode} {body}"),
-                _ => BatchResult.Failed(BatchOutcome.Rejected, $"{(int)resp.StatusCode} {body}"),
+                // Only a documented 400 means "this data is bad". Anything else (404, 3xx, 5xx...) leaves it pending.
+                HttpStatusCode.BadRequest => BatchResult.Failed(BatchOutcome.Rejected, $"400 {body}"),
+                _ => BatchResult.Failed(BatchOutcome.ConnectionError, $"{(int)resp.StatusCode} {body}"),
             };
         }
     }

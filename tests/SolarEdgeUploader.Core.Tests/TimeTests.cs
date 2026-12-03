@@ -43,7 +43,7 @@ public class DaylightWindowsTests
     [Fact]
     public void Daylight_is_padded_sunrise_to_sunset()
     {
-        var w = SydneyDays.Daylight(new DateOnly(2026, 12, 3))!.Value;
+        var w = SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 3)).Single();
         var sun = SunCalculator.Calculate(new DateOnly(2026, 12, 3), SydneyLocation.Latitude, SydneyLocation.Longitude);
 
         Assert.Equal(sun.Sunrise!.Value - TimeSpan.FromMinutes(30), w.Start);
@@ -53,7 +53,7 @@ public class DaylightWindowsTests
     [Fact]
     public void Polling_window_is_the_whole_local_day_when_not_daylight_only()
     {
-        var w = SydneyDays.PollingWindow(new DateOnly(2026, 12, 3), daylightOnly: false)!.Value;
+        var w = SydneyDays.PollingWindows(new DateOnly(2026, 12, 3), daylightOnly: false).Single();
         Assert.Equal(Local(2026, 12, 3, 0), w.Start);
         Assert.Equal(Local(2026, 12, 4, 0), w.End);
     }
@@ -69,7 +69,7 @@ public class DaylightWindowsTests
     public void Midnight_sun_gives_the_whole_day()
     {
         var days = new DaylightWindows(new LocationOptions { Latitude = 78.2, Longitude = 15.6 }, TimeZoneInfo.Utc);
-        Assert.Equal(TimeSpan.FromHours(24), days.Daylight(new DateOnly(2026, 6, 21))!.Value.Length);
-        Assert.Null(days.Daylight(new DateOnly(2026, 12, 21)));
+        Assert.Equal(TimeSpan.FromHours(24), days.DaylightPeriods(new DateOnly(2026, 6, 21)).Single().Length);
+        Assert.Empty(days.DaylightPeriods(new DateOnly(2026, 12, 21)));
     }
 }
