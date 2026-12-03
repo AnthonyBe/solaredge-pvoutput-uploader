@@ -45,7 +45,15 @@ public sealed class AppServices : IDisposable
 
         ITokenProtector protector = OperatingSystem.IsWindows() ? new DpapiTokenProtector() : new PlainTextTokenProtector();
         Tokens = new TokenStore(Path.Combine(data, "tokens.dat"), protector);
-        SiteId = options.SolarEdge.SiteId ?? Tokens.Load()?.SiteId;
+        if (options.SolarEdge.SiteId is { } configuredSite)
+        {
+            SiteId = configuredSite;
+        }
+        else
+        {
+            try { SiteId = Tokens.Load()?.SiteId; }
+            catch (ReauthorizationRequiredException e) { log.LogWarning("{Message}", e.Message); }
+        }
         Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()));
 
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));

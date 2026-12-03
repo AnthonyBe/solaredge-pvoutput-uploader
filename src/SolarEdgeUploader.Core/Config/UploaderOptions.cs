@@ -59,6 +59,11 @@ public sealed class UploaderOptions
         if (Location.Latitude is < -90 or > 90) yield return "Location.Latitude must be between -90 and 90.";
         if (Location.Longitude is < -180 or > 180) yield return "Location.Longitude must be between -180 and 180.";
         if (Location.Latitude == 0 && Location.Longitude == 0) yield return "Location.Latitude/Longitude are required (used to skip API calls at night).";
+        if (Location.DaylightPaddingMinutes is < 0 or > 180) yield return "Location.DaylightPaddingMinutes must be 0-180.";
+        if (string.IsNullOrWhiteSpace(DataDirectory) || !Path.IsPathFullyQualified(DataDirectory))
+            yield return "DataDirectory must be a full path (e.g. C:\\ProgramData\\SolarEdgeUploader): a service doesn't start in the exe's folder.";
+        if (LogDirectory is { } logDir && !Path.IsPathFullyQualified(logDir))
+            yield return "LogDirectory must be a full path.";
 
         string? tzError = null;
         try { ResolveTimeZone(); }

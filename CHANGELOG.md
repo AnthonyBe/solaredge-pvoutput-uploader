@@ -62,6 +62,14 @@ Fixes from the CodeRabbit review of 0.1.0 (which was never tagged). First releas
   failure-actions flag, so restart-on-failure really applies.
 - The installer always passes `--config` and carries a `SOLAREDGE_UPLOADER_DataDirectory` override into the service.
 
+### Third review round
+- A neighbouring date's midnight sun no longer turns a date's night into daylight; `DaylightPaddingMinutes` must be
+  0–180.
+- An unreadable `tokens.dat` (e.g. copied from another PC) now asks for `authorize` instead of crashing every command.
+- `DataDirectory` and `LogDirectory` must be full paths (a service doesn't start in the exe's folder).
+- The installer makes Administrators the owner of everything already in the data folder and shows `icacls`' output
+  if a file can't be fixed.
+
 ## 0.1.0 — 2026-12-03
 
 First version. Replaces PVOutput's SolarEdge Auto Uploader, which stopped working when SolarEdge retired the v1 API.

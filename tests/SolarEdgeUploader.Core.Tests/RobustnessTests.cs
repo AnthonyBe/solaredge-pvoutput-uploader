@@ -189,6 +189,69 @@ public class TwoDaylightPeriodTests
     }
 }
 
+public class MidnightSunEdgeTests
+{
+    [Fact]
+    public void Only_a_dates_own_midnight_sun_makes_the_whole_local_day_daylight()
+    {
+        // Rovaniemi, around the end of the midnight-sun season, with no padding: a date whose own sun sets must keep
+        // its night out, even when the day before it never had a sunset.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Helsinki");
+        var location = new LocationOptions { Latitude = 66.5, Longitude = 25.7, DaylightPaddingMinutes = 0 };
+        var days = new DaylightWindows(location, zone);
+        var checkedTransition = false;
+
+        for (var d = new DateOnly(2026, 6, 25); d <= new DateOnly(2026, 7, 25); d = d.AddDays(1))
+        {
+            var own = SunCalculator.Calculate(d, location.Latitude, location.Longitude);
+            var total = days.DaylightPeriods(d).Aggregate(TimeSpan.Zero, (t, w) => t + w.Length);
+            if (own.IsAlwaysUp)
+            {
+                Assert.Equal(days.LocalDay(d).Length, total);
+            }
+            else
+            {
+                Assert.True(total < days.LocalDay(d).Length, $"{d:yyyy-MM-dd} has a sunset, so it must have some night");
+                checkedTransition |= SunCalculator.Calculate(d.AddDays(-1), location.Latitude, location.Longitude).IsAlwaysUp;
+            }
+        }
+        Assert.True(checkedTransition, "the range should include the first date after the midnight sun");
+    }
+
+    [Fact]
+    public void An_unreadable_token_file_asks_for_authorize_instead_of_crashing()
+    {
+        using var dir = new TempDir();
+        File.WriteAllText(dir.File("tokens.dat"), "not a token file");
+        var store = new TokenStore(dir.File("tokens.dat"), new PlainTextTokenProtector());
+
+        var e = Assert.Throws<ReauthorizationRequiredException>(() => store.Load());
+        Assert.Contains("authorize", e.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("data", true)]
+    [InlineData("C:\\ProgramData\\SolarEdgeUploader", false)]
+    public void The_data_directory_must_be_a_full_path(string path, bool invalid)
+    {
+        if (!OperatingSystem.IsWindows() && !invalid) path = "/var/lib/solaredge-uploader";
+        var o = ValidOptions(Path.GetTempPath());
+        o.DataDirectory = path;
+        Assert.Equal(invalid, o.Validate().Any(e => e.Contains("DataDirectory", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    [InlineData(181, true)]
+    public void Daylight_padding_must_be_0_to_180_minutes(int minutes, bool invalid)
+    {
+        var o = ValidOptions(Path.GetTempPath());
+        o.Location.DaylightPaddingMinutes = minutes;
+        Assert.Equal(invalid, o.Validate().Any(e => e.Contains("DaylightPaddingMinutes", StringComparison.Ordinal)));
+    }
+}
+
 public class CoverageEdgeTests
 {
     private static CoveragePlanner Planner(int overlap = 30) =>

@@ -83,7 +83,10 @@ public static class Commands
         var limits = app.Options.Budget.Limits;
         app.Ledger.Roll(app.Days.LocalDate(now));
         var plan = app.Planner.Plan(now, app.Ledger);
-        var tokens = app.Tokens.Load();
+        StoredTokens? tokens = null;
+        string? tokenProblem = null;
+        try { tokens = app.Tokens.Load(); }
+        catch (ReauthorizationRequiredException e) { tokenProblem = e.Message; }
 
         Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min)");
         Console.WriteLine($"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)}");
@@ -95,7 +98,7 @@ public static class Commands
             Console.WriteLine($"Consumption up to: {Local(app.Coverage.ConsumptionCoveredUntilUtc, zone)}");
         Console.WriteLine($"Statuses tracked:  {app.Sent.Count}");
         Console.WriteLine(tokens is null
-            ? "SolarEdge access:  not authorised; run 'authorize'"
+            ? $"SolarEdge access:  {tokenProblem ?? "not authorised; run 'authorize'"}"
             : $"SolarEdge access:  site {tokens.SiteId}, refresh token issued {Local(tokens.RefreshTokenIssuedUtc, zone)} (expires after 14 days unused)");
         foreach (var w in app.Days.DaylightPeriods(app.Days.LocalDate(now)))
             Console.WriteLine($"Today's daylight:  {Local(w.Start, zone)} to {Local(w.End, zone)}");

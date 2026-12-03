@@ -133,6 +133,8 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
 - The site is fixed when the process starts (data is stored per site). If `authorize` is run for a different site
   while the service is running, its next SolarEdge call stops the service with a failure, and Windows restarts it on
   the new site.
+- An unreadable token file (copied from another PC, corrupted) is reported as "run authorize again", which simply
+  replaces it.
 - Tokens are encrypted with DPAPI, machine scope (so the `authorize` user and the service account can both read them),
   plus a fixed entropy string. Machine scope doesn't stop other local accounts, so the data folder's ACL does: the app
   sets its owner to Administrators and its ACL to Administrators + SYSTEM (protected, no inheritance) whenever it runs

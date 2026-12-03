@@ -52,8 +52,10 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
         for (var offset = -1; offset <= 1; offset++)
         {
             var sun = SunCalculator.Calculate(date.AddDays(offset), location.Latitude, location.Longitude);
-            if (sun.IsAlwaysUp) overlaps.Add(day);
-            else if (sun.Sunrise is { } rise && sun.Sunset is { } set && new TimeWindow(rise - pad, set + pad).Intersect(day) is { } overlap)
+            // Only this date's own midnight sun makes the whole local day daylight. A neighbouring always-up date adds
+            // nothing: this date's own sunrise/sunset already bound its daylight, and its night must stay out.
+            if (sun.IsAlwaysUp && offset == 0) return [day];
+            if (sun.Sunrise is { } rise && sun.Sunset is { } set && new TimeWindow(rise - pad, set + pad).Intersect(day) is { } overlap)
                 overlaps.Add(overlap);
         }
 

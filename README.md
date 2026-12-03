@@ -93,10 +93,10 @@ example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after 
 | `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
 | `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). |
-| `Location.DaylightPaddingMinutes` | `30` | Fetch from this long before sunrise to this long after sunset. |
+| `Location.DaylightPaddingMinutes` | `30` | Fetch from this long before sunrise to this long after sunset (0–180). |
 | `TimeZone` | PC's | The site's zone, IANA or Windows id, e.g. `Australia/Sydney`. |
-| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit ledger, fetched data, sent log. |
-| `LogDirectory` | `<DataDirectory>\logs` | |
+| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit ledger, fetched data, sent log. Must be a full path. |
+| `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
 
 ### Free-tier credit maths
 

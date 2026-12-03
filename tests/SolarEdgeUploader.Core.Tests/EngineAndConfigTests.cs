@@ -152,6 +152,7 @@ public class ConfigTests
             .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "uploader.sample.json"))
             .Build()
             .Get<UploaderOptions>()!;
+        if (!OperatingSystem.IsWindows()) o.DataDirectory = "/var/lib/solaredge-uploader";   // the sample's C:\ path isn't absolute on Linux
 
         Assert.Empty(o.Validate());
         Assert.Equal(ApiTier.Free, o.Budget.Tier);

@@ -66,8 +66,14 @@ New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Protect-Path $ConfigPath $false
 Protect-Path $dataDir $true
 if (Get-ChildItem -LiteralPath $dataDir -Force) {
-    # Existing files and folders: drop their own entries and inherit the folder's.
-    Invoke-Native 'Resetting permissions inside the data folder' { icacls (Join-Path $dataDir '*') /reset /T /C /Q }
+    # Existing files and folders: make Administrators the owner (an owner can always change a file's permissions),
+    # then drop their own entries so they inherit the folder's. /C carries on past a failing file so the rest are
+    # still fixed; the output names any file that failed.
+    $children = Join-Path $dataDir '*'
+    $output = icacls $children /setowner "*$AdministratorsSid" /T /C /Q 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Taking ownership of files in the data folder failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
+    $output = icacls $children /reset /T /C /Q 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Resetting permissions inside the data folder failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
 }
 Write-Host "Restricted $ConfigPath and $dataDir to Administrators and SYSTEM."
 
