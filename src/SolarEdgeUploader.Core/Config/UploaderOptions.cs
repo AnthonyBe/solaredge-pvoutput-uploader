@@ -144,9 +144,10 @@ public sealed class BudgetOptions
     /// <summary>Only poll between sunrise and just after sunset. Defaults to on for Free, off for paid tiers.</summary>
     public bool? DaylightOnly { get; set; }
 
-    /// <summary>Treat each OAuth token refresh as costing a credit. SolarEdge doesn't say whether it does; check the
-    /// console's Usage tab and turn this off if refreshes don't show up there.</summary>
-    public bool CountTokenRefreshes { get; set; } = true;
+    /// <summary>Treat each OAuth token refresh (about every 2 hours while polling) as costing a credit. Off by default:
+    /// in December 2026 refreshes did not appear in the developer console's credit usage. Turn it on if they start to,
+    /// and the planner will reserve credits for them.</summary>
+    public bool CountTokenRefreshes { get; set; }
 
     /// <summary>Re-read this much already-fetched data on every poll, to pick up late or revised SolarEdge values.</summary>
     public int OverlapMinutes { get; set; } = 30;

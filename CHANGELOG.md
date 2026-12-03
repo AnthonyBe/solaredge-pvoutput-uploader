@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 — 2026-12-03
+
+- `Budget.CountTokenRefreshes` now defaults to `false`. On a live Free-tier account, the developer console's credit
+  count matched API calls only, so OAuth token refreshes are free. That gives back about 230 credits a month, and
+  polling in a Sydney summer goes from about every 18–20 minutes to about every 16–17. The setting stays, in case
+  SolarEdge starts charging for refreshes.
+
 ## 0.1.2 — 2026-12-03
 
 - `authorize` no longer rejects SolarEdge's redirect with "That sign-in link is from an earlier attempt".

@@ -21,7 +21,7 @@
     "BudgetFraction": 0.85,
     "MinPollMinutes": 15,
     "MaxPollMinutes": 120,
-    "CountTokenRefreshes": true,
+    "CountTokenRefreshes": false,
     "InitialBackfillDays": 0
   },
   "Location": {
