@@ -47,17 +47,31 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         var candidate = last is null ? nowUtc : last.Value + interval;
         if (candidate < nowUtc) candidate = nowUtc;
 
-        // Inside a window: poll then.
-        var windows = daylight.PollingWindows(daylight.LocalDate(candidate), budget.EffectiveDaylightOnly);
-        if (windows.Any(w => w.Contains(candidate)))
-            return new PollPlan(candidate, interval, left, false, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
+        // Inside a window: poll then, unless that would spend credits set aside for final polls. Then wait for this
+        // window's final poll, so the reserve is a real limit and not just pacing.
+        var date = daylight.LocalDate(candidate);
+        var windows = daylight.PollingWindows(date, budget.EffectiveDaylightOnly);
+        if (windows.Where(w => w.Contains(candidate)).Cast<TimeWindow?>().FirstOrDefault() is { } current)
+        {
+            if (left - reserveForFinalPolls >= CreditsPerPoll)
+                return new PollPlan(candidate, interval, left, false, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
+            var saved = daylight.FinalPollAfter(current);
+            return new PollPlan(saved > nowUtc ? saved : nowUtc, interval, left, false,
+                $"final poll of the daylight period (the last {left} credits are kept for final polls)");
+        }
 
         // Just after a window: one final poll once the last 15-minute block of the padded daylight period has
-        // finished, so that block is fetched complete.
-        if (windows.LastOrDefault(w => w.End <= candidate) is { Length.Ticks: > 0 } ended)
+        // finished, so that block is fetched complete. Yesterday's windows are included because sunset + padding can
+        // fall after midnight, and a restarted worker must still find that final poll. With no poll recorded yet
+        // (first run after sunset), the final poll is still due.
+        var ended = daylight.PollingWindows(date.AddDays(-1), budget.EffectiveDaylightOnly).Concat(windows)
+            .Where(w => w.End <= candidate && w.Length > TimeSpan.Zero)
+            .Cast<TimeWindow?>()
+            .MaxBy(w => w!.Value.End);
+        if (ended is { } endedWindow)
         {
-            var finalPoll = budget.EffectiveDaylightOnly ? daylight.FinalPollAfter(ended) : QuarterHour.Ceil(ended.End);
-            if (last is { } l && l < finalPoll && nowUtc < finalPoll + max)
+            var finalPoll = budget.EffectiveDaylightOnly ? daylight.FinalPollAfter(endedWindow) : QuarterHour.Ceil(endedWindow.End);
+            if ((last is null || last.Value < finalPoll) && nowUtc < finalPoll + max)
                 return new PollPlan(finalPoll > nowUtc ? finalPoll : nowUtc, interval, left, false, "final poll of the daylight period");
         }
 

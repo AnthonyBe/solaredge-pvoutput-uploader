@@ -7,7 +7,9 @@
   instead of at sunrise − 30 minutes. Pre-dawn polls came back empty because the inverter wasn't awake yet. The first
   poll still fetches from sunrise − `DaylightPaddingMinutes`, so no data is lost.
 - Regular polls stop at sunset, and one final poll after sunset + `DaylightPaddingMinutes` collects the rest of the
-  day. Evening polls in the padding found almost nothing. The final polls are reserved in the credit budget.
+  day. Evening polls in the padding found almost nothing. Credits for the final polls are reserved, and regular polls
+  stop rather than spend them. The final poll is also made on a first run after sunset, and after a restart past
+  midnight when sunset + padding falls after midnight.
 - A request too short to hold a complete 15-minute block is never sent. 0.1.3 spent a credit on a zero-length range
   when a poll landed exactly on the start of the day's window.
 - Together that's about 4–5 credits a day back (~140 a month), so polling in a Sydney summer is about every

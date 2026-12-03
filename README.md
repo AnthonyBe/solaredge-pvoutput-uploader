@@ -664,7 +664,7 @@ nothing.
 | What you see | What it means / what to do |
 |---|---|
 | `…cannot be loaded because running scripts is disabled on this system` | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` in the same window (Part 5, step 8), then try again. |
-| `…is not digitally signed` or `…cannot be loaded. The file … is not digitally signed` | The files are still marked as downloaded. Run `Get-ChildItem 'C:\Program Files\SolarEdgeUploader' | Unblock-File`, then try again. |
+| `…is not digitally signed` or `…cannot be loaded. The file … is not digitally signed` | The files are still marked as downloaded. Run `Get-ChildItem 'C:\Program Files\SolarEdgeUploader' \| Unblock-File`, then try again. |
 | `The term '.\SolarEdgeUploader.exe' is not recognized` | PowerShell isn't in the program folder. Run `cd 'C:\Program Files\SolarEdgeUploader'` first. |
 | Notepad says *Access is denied* or *You don't have permission* when saving | Notepad wasn't opened from an **administrator** PowerShell. Close it and run `notepad .\uploader.json` from the administrator window. |
 | `validate` shows *Configuration errors* | Each line explains the problem. A *JSON* error means a missing or extra quote, comma or brace: compare carefully with the sample in Part 6. |

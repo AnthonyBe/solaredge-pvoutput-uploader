@@ -57,8 +57,10 @@ to sunset + padding (so dawn and dusk generation isn't missed), but only *polls*
 - Polls in the evening padding found at most a few watt-hours. They're replaced by one **final poll** at
   `ceil15(sunset + padding)`, when the last block of the fetch window is complete.
 
-That's about 4–5 credits a day back (~140 a month on Free), and the final polls are reserved up front so the last
-one of the cycle is never starved.
+That's about 4–5 credits a day back (~140 a month on Free). The final polls are reserved up front, and the reserve is
+enforced: when only the reserved credits are left, regular polls stop and the planner waits for the window's final
+poll. The final poll is still made on a first run after sunset, and after a restart past midnight when sunset +
+padding falls after midnight (the planner also looks at the previous day's window).
 
 Because it's recomputed every time from the ledger, it absorbs catch-ups, failures and seasonal day length without
 any special cases. When `left` can't pay for a poll (or SolarEdge returns "Monthly credit limit reached"), polling stops

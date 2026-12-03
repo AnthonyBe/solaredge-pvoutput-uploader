@@ -185,6 +185,63 @@ public class PollPlannerTests
     }
 
     [Fact]
+    public void A_first_run_after_sunset_still_makes_the_final_poll()
+    {
+        var (planner, ledger, dir) = Make(new BudgetOptions());
+        using (dir)
+        {
+            var window = SydneyDays.PollingWindows(new DateOnly(2026, 12, 1), true).Single();
+            var plan = planner.Plan(window.End + TimeSpan.FromMinutes(10), ledger);   // nothing recorded yet
+
+            Assert.Equal(SydneyDays.FinalPollAfter(window), plan.NextPollUtc);
+            Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Credits_reserved_for_final_polls_are_not_spent_on_regular_polls()
+    {
+        var budget = new BudgetOptions { MonthlyCredits = 100, BudgetFraction = 1.0 };
+        var (planner, ledger, dir) = Make(budget);
+        using (dir)
+        {
+            var day = new DateOnly(2026, 12, 31);                       // last day of the cycle: one final poll to come
+            var window = SydneyDays.PollingWindows(day, true).Single();
+            var noon = Local(2026, 12, 31, 12);
+            ledger.RecordPoll(noon - TimeSpan.FromHours(3));            // longer ago than MaxPollMinutes
+            ledger.RecordCall(98);
+
+            Assert.Equal(noon, planner.Plan(noon, ledger).NextPollUtc);   // 2 left: one regular poll, one final
+
+            ledger.RecordCall();                                          // 1 left: it's the final poll's
+            var plan = planner.Plan(noon, ledger);
+            Assert.Equal(SydneyDays.FinalPollAfter(window), plan.NextPollUtc);
+            Assert.Contains("kept for final polls", plan.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_final_poll_after_midnight_is_still_found_after_a_restart()
+    {
+        // Madrid in June with 3 hours' padding: sunset ~21:50, so the final poll is after midnight.
+        var madrid = new DaylightWindows(new LocationOptions { Latitude = 40.42, Longitude = -3.70, DaylightPaddingMinutes = 180 },
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Madrid"));
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 6, 1));
+        var planner = new PollPlanner(new BudgetOptions(), new SolarEdgeOptions(), madrid);
+
+        var window = madrid.PollingWindows(new DateOnly(2026, 6, 21), true).Single();
+        var finalPoll = madrid.FinalPollAfter(window);
+        Assert.Equal(new DateOnly(2026, 6, 22), madrid.LocalDate(finalPoll));
+
+        ledger.RecordPoll(window.End - TimeSpan.FromMinutes(5));
+        var plan = planner.Plan(finalPoll - TimeSpan.FromMinutes(10), ledger);   // restarted just after midnight
+
+        Assert.Equal(finalPoll, plan.NextPollUtc);
+        Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Exhausted_budget_waits_for_the_next_cycle()
     {
         var (planner, ledger, dir) = Make(new BudgetOptions());
