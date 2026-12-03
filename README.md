@@ -8,7 +8,7 @@ It ships as one self-contained `SolarEdgeUploader.exe`, so there's no .NET runti
 
 - **Built for the Free tier.** SolarEdge's Free plan gives 2,000 credits a month (one per call) and 10 calls a minute.
   The service spreads the month's credits over the daylight hours left in the billing cycle. In a Sydney summer that's
-  a poll about every 18–20 minutes, and every 15 minutes in winter. It doesn't call SolarEdge at night.
+  a poll about every 16–17 minutes, and every 15 minutes in winter. It doesn't call SolarEdge at night.
 - **One credit per poll.** Each poll fetches all the 15-minute data since the last one in a single
   `inverters/telemetry` call (up to 12 hours), so a slower poll doesn't lose detail. Gaps from downtime are filled
   automatically, back as far as PVOutput accepts (14 days, or 90 with a donation).
@@ -105,7 +105,7 @@ example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after 
 | `Budget.BudgetFraction` | `0.85` | Share of the monthly credits to plan for. The rest is headroom for your own testing. |
 | `Budget.MinPollMinutes` / `MaxPollMinutes` | `15` / `120` | Bounds on the poll interval. |
 | `Budget.DaylightOnly` | Free: on, paid: off | Only schedule polls between sunrise and just after sunset. Night-time data is never requested either way. |
-| `Budget.CountTokenRefreshes` | `true` | Assume a token refresh (every 2 hours while polling) costs a credit. SolarEdge doesn't say; if refreshes don't show in the console's Usage tab, set this to `false`. |
+| `Budget.CountTokenRefreshes` | `false` | Treat a token refresh (every 2 hours while polling) as costing a credit. They didn't when this was written (December 2026); if refreshes start showing in the console's credit usage, set this to `true` and the planner reserves credits for them. |
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
 | `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
@@ -121,8 +121,11 @@ example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the service after 
 |---|---|
 | Monthly allowance (Free) | 2,000 |
 | Planned (`BudgetFraction` 0.85) | 1,700 |
-| Sydney summer: ~15 h polling window × 31 days, token refresh every 2 h | ~230 |
-| Left for polls → one every ~18–20 minutes | ~1,470 |
+| Sydney summer: ~15 h polling window × 31 days → one poll every ~16–17 minutes | ~1,700 |
+
+Token refreshes (every 2 hours while polling) don't use credits. If SolarEdge ever starts charging for them, set
+`CountTokenRefreshes` to `true`: about 230 credits a month are then reserved for them and polling slows to every
+~18–20 minutes. Even if it's left `false`, they would fit in the 15% headroom.
 
 Winter days are shorter, so the same credits allow the 15-minute minimum. The service re-plans before every poll from
 what's actually been used, so a catch-up after downtime just slows polling a little for the rest of the cycle.

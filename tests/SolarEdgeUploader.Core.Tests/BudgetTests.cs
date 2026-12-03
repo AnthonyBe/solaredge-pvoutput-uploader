@@ -73,7 +73,7 @@ public class PollPlannerTests
     }
 
     [Fact]
-    public void Free_tier_in_a_Sydney_summer_polls_about_every_20_minutes_and_fits_the_allowance()
+    public void Free_tier_in_a_Sydney_summer_polls_about_every_16_minutes_and_fits_the_allowance()
     {
         var (planner, ledger, dir) = Make(new BudgetOptions());
         using (dir)
@@ -81,15 +81,33 @@ public class PollPlannerTests
             var plan = planner.Plan(Local(2026, 12, 1, 10), ledger);
 
             Assert.False(plan.BudgetExhausted);
-            Assert.InRange(plan.Interval.TotalMinutes, 16, 24);
+            Assert.InRange(plan.Interval.TotalMinutes, 15, 18);
             Assert.Equal(1700, planner.PlannedCredits);
 
-            // Polls + token refreshes over the whole cycle stay within the planned credits.
+            // Polls over the whole cycle stay within the planned credits (refreshes are free by default).
+            var pollingMinutes = planner.PollingTimeBetween(Local(2026, 12, 1, 0), Local(2027, 1, 1, 0)).TotalMinutes;
+            Assert.InRange(pollingMinutes / plan.Interval.TotalMinutes, 1500, 1700);
+        }
+    }
+
+    [Fact]
+    public void Counting_token_refreshes_reserves_credits_for_them_and_slows_polling()
+    {
+        var (planner, ledger, dir) = Make(new BudgetOptions { CountTokenRefreshes = true });
+        using (dir)
+        {
+            var plan = planner.Plan(Local(2026, 12, 1, 10), ledger);
+            Assert.InRange(plan.Interval.TotalMinutes, 18, 24);
+
+            // Polls + one refresh every 2 hours of polling still fit the planned credits.
             var pollingMinutes = planner.PollingTimeBetween(Local(2026, 12, 1, 0), Local(2027, 1, 1, 0)).TotalMinutes;
             var credits = pollingMinutes / plan.Interval.TotalMinutes + pollingMinutes / 120;
             Assert.InRange(credits, 1500, 1700);
         }
     }
+
+    [Fact]
+    public void Default_budget_doesnt_count_token_refreshes() => Assert.False(new BudgetOptions().CountTokenRefreshes);
 
     [Fact]
     public void Free_tier_in_winter_can_afford_the_15_minute_minimum()
@@ -105,7 +123,7 @@ public class PollPlannerTests
         using (dir)
         {
             Assert.Equal(2, planner.CreditsPerPoll);
-            Assert.InRange(planner.Plan(Local(2026, 12, 1, 10), ledger).Interval.TotalMinutes, 35, 50);
+            Assert.InRange(planner.Plan(Local(2026, 12, 1, 10), ledger).Interval.TotalMinutes, 30, 40);   // about twice the generation-only interval
         }
     }
 

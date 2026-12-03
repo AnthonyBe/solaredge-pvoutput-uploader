@@ -39,7 +39,7 @@ planned  = MonthlyCredits × BudgetFraction
 left     = planned − used this cycle
 window   = polling time from now to the end of the billing cycle
            (sunrise−30 min → sunset+30 min each day on Free; 24 h on paid tiers unless DaylightOnly)
-reserve  = window hours / 2        (token refreshes, if CountTokenRefreshes)
+reserve  = window hours / 2        (token refreshes, only if CountTokenRefreshes; off by default)
 interval = clamp(window / ((left − reserve) / creditsPerPoll), MinPollMinutes, MaxPollMinutes)
 next     = last poll + interval, moved into the next window if outside one,
            plus one final poll at the end of each day's window
@@ -162,7 +162,10 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
 
 ## Open questions to confirm against the live API
 
-- Whether OAuth token refreshes cost a credit (`Budget.CountTokenRefreshes` assumes yes).
-- Whether `from`/`to` with a `Z` suffix are honoured as UTC (the docs' examples use `Z`; `test` prints the local times
-  returned so this is easy to check).
+- ~~Whether OAuth token refreshes cost a credit.~~ Confirmed in December 2026: they don't (the console's credit count
+  matched API calls only), so `Budget.CountTokenRefreshes` defaults to `false`.
+- ~~Whether `from`/`to` with a `Z` suffix are honoured as UTC.~~ Confirmed: a request from `03:30Z` returned
+  values starting 14:30 AEDT.
+- ~~Whether SolarEdge echoes OAuth `state`.~~ Confirmed: the redirect carries only `code` and `site_id` (handled since
+  0.1.2).
 - Whether PVOutput accepts a blank v5 before v6 in `addbatchstatus` (only matters with `UploadVoltage`).
