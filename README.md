@@ -66,8 +66,11 @@ won't save tokens if it can't, so they're protected before the service is instal
 3. `.\SolarEdgeUploader.exe status` (add `--config <file>` if your config isn't beside the exe): this creates the new
    folder and locks it to Administrators and SYSTEM before anything is put in it. Check that it shows no
    "Couldn't restrict" warning.
-4. Copy the old folder's contents into the new one, or run `.\SolarEdgeUploader.exe authorize` (with the same
-   `--config`) to start afresh.
+4. Copy the old folder's contents into the new one. That keeps the tokens, the credit count, the fetched data and
+   what's already been sent. To start afresh instead, copy just `credits.json` (so this month's credit count isn't
+   lost and the budget stays right), then run `.\SolarEdgeUploader.exe authorize` (with the same `--config`). A fresh
+   start fetches from today only; anything the old folder hadn't uploaded stays there unless you set
+   `Budget.InitialBackfillDays` before the first poll (PVOutput accepts up to 14 days, or 90 with a donation).
 5. Re-run `.\install-service.ps1`, with the same `-ConfigPath` if you used one when installing. It re-secures
    everything in the folder, checks for the tokens, updates the pinned folder and restarts the service.
 
