@@ -58,10 +58,16 @@ the resolved data folder pinned in its environment. The app also locks the data
 folder down itself (owner Administrators, access Administrators and SYSTEM) when it's run elevated, and `authorize`
 won't save tokens if it can't, so they're protected before the service is installed.
 
-**Moving the data folder later:** because the service's data folder is pinned at install time, editing
-`DataDirectory` and restarting isn't enough. Stop the service, change `DataDirectory` in `uploader.json`, move the old
-folder's contents there (or run `authorize` again to start afresh), then re-run `.\install-service.ps1`. It secures the
-new folder, checks for the tokens, updates the pinned value and restarts the service.
+**Moving the data folder later:** the service's data folder is pinned when it's installed, so editing
+`DataDirectory` and restarting isn't enough. In an elevated PowerShell:
+1. `Stop-Service SolarEdgeUploader`.
+2. Change `DataDirectory` in `uploader.json`. If you set `SOLAREDGE_UPLOADER_DataDirectory` in this shell, update or
+   remove it too, because it takes precedence.
+3. `.\SolarEdgeUploader.exe status`: this creates the new folder and locks it to Administrators and SYSTEM before
+   anything is put in it. Check that it shows no "Couldn't restrict" warning.
+4. Copy the old folder's contents into the new one, or run `.\SolarEdgeUploader.exe authorize` to start afresh.
+5. Re-run `.\install-service.ps1`, with the same `-ConfigPath` if you used one when installing. It re-secures
+   everything in the folder, checks for the tokens, updates the pinned folder and restarts the service.
 
 The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
 restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
