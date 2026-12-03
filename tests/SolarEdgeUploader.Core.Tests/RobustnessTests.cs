@@ -451,7 +451,9 @@ public class UploaderFailureTests
         var sent = new SentLog(path);
         var uploader = new StatusUploader(api, sent, new PvOutputOptions(), new FakeTimeProvider(), NullLogger.Instance);
 
-        await Assert.ThrowsAnyAsync<IOException>(() => uploader.UploadAsync(Statuses(2), CancellationToken.None));
+        // Windows reports the folder in the way as UnauthorizedAccessException, Linux as IOException; the worker handles both.
+        var e = await Assert.ThrowsAnyAsync<Exception>(() => uploader.UploadAsync(Statuses(2), CancellationToken.None));
+        Assert.True(e is IOException or UnauthorizedAccessException, e.GetType().Name);
         Directory.Delete(path);
 
         var retry = await uploader.UploadAsync(Statuses(2), CancellationToken.None);
