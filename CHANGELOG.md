@@ -48,6 +48,20 @@ Fixes from the CodeRabbit review of 0.1.0 (which was never tagged). First releas
 ### Repository
 - Dependabot version updates for NuGet and GitHub Actions (weekly, grouped).
 
+### Second review round
+- Every daylight period that overlaps a local day is fetched and polled (e.g. Fairbanks at midsummer has two), never
+  the night between them.
+- Uploads stay strictly oldest-first after a pass stops part-way.
+- An unsaved refreshed token no longer overwrites a newer authorisation written by another process; reading a valid
+  access token no longer waits for the cross-process lock.
+- Authorising a different site while the service runs stops it (and Windows restarts it on the new site) instead of
+  mixing the two sites' data.
+- The app makes Administrators the owner of the data folder; `authorize` refuses to save tokens if the folder can't be
+  locked down.
+- Fatal errors are reported to the Service Control Manager as a non-zero exit code, and the installer sets the
+  failure-actions flag, so restart-on-failure really applies.
+- The installer always passes `--config` and carries a `SOLAREDGE_UPLOADER_DataDirectory` override into the service.
+
 ## 0.1.0 — 2026-12-03
 
 First version. Replaces PVOutput's SolarEdge Auto Uploader, which stopped working when SolarEdge retired the v1 API.

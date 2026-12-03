@@ -77,20 +77,23 @@ public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, 
         var result = new List<TimeWindow>();
         for (var d = days.LocalDate(from); d <= today; d = d.AddDays(1))
         {
-            var window = wholeDays ? days.LocalDay(d) : days.Daylight(d);
-            if (window is not { } w || range.Intersect(w) is not { } want) continue;
-
-            // The overlap re-read is for data still settling. A window that has ended, and whose last 15-minute
-            // block was already fetched complete, needs nothing more; don't spend a credit on it again.
-            if (w.End <= nowUtc && coveredUntilUtc is { } c && TelemetryParser.CeilToQuarterHour(want.End) <= c) continue;
-
-            // Extend to the end of the last 15-minute block (if it's over) so that block is fetched complete.
-            var ceil = TelemetryParser.CeilToQuarterHour(want.End);
-            var wantEnd = ceil <= nowUtc ? ceil : want.End;
-            for (var start = want.Start; start < wantEnd; start += MaxRequestSpan)
+            IReadOnlyList<TimeWindow> windows = wholeDays ? [days.LocalDay(d)] : days.DaylightPeriods(d);
+            foreach (var w in windows)
             {
-                var end = start + MaxRequestSpan < wantEnd ? start + MaxRequestSpan : wantEnd;
-                result.Add(new TimeWindow(start, end));
+                if (range.Intersect(w) is not { } want) continue;
+
+                // The overlap re-read is for data still settling. A window that has ended, and whose last 15-minute
+                // block was already fetched complete, needs nothing more; don't spend a credit on it again.
+                if (w.End <= nowUtc && coveredUntilUtc is { } c && TelemetryParser.CeilToQuarterHour(want.End) <= c) continue;
+
+                // Extend to the end of the last 15-minute block (if it's over) so that block is fetched complete.
+                var ceil = TelemetryParser.CeilToQuarterHour(want.End);
+                var wantEnd = ceil <= nowUtc ? ceil : want.End;
+                for (var start = want.Start; start < wantEnd; start += MaxRequestSpan)
+                {
+                    var end = start + MaxRequestSpan < wantEnd ? start + MaxRequestSpan : wantEnd;
+                    result.Add(new TimeWindow(start, end));
+                }
             }
         }
         return result;

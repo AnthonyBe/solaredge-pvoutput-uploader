@@ -128,7 +128,7 @@ public class PollPlannerTests
         using (dir)
         {
             var plan = planner.Plan(Local(2026, 12, 1, 23), ledger);
-            Assert.Equal(SydneyDays.Daylight(new DateOnly(2026, 12, 2))!.Value.Start, plan.NextPollUtc);
+            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single().Start, plan.NextPollUtc);
         }
     }
 
@@ -150,7 +150,7 @@ public class PollPlannerTests
         var (planner, ledger, dir) = Make(new BudgetOptions());
         using (dir)
         {
-            var end = SydneyDays.Daylight(new DateOnly(2026, 12, 1))!.Value.End;
+            var end = SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 1)).Single().End;
             var lastBlockEnd = TelemetryParser.CeilToQuarterHour(end);
             Assert.NotEqual(end, lastBlockEnd);   // the window doesn't end on a quarter hour
 
@@ -160,7 +160,7 @@ public class PollPlannerTests
             Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
 
             ledger.RecordPoll(lastBlockEnd);
-            Assert.Equal(SydneyDays.Daylight(new DateOnly(2026, 12, 2))!.Value.Start, planner.Plan(lastBlockEnd + TimeSpan.FromMinutes(1), ledger).NextPollUtc);
+            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single().Start, planner.Plan(lastBlockEnd + TimeSpan.FromMinutes(1), ledger).NextPollUtc);
         }
     }
 
@@ -173,7 +173,7 @@ public class PollPlannerTests
             ledger.RecordCall(1700);
             var plan = planner.Plan(Local(2026, 12, 20, 10), ledger);
             Assert.True(plan.BudgetExhausted);
-            Assert.Equal(SydneyDays.Daylight(new DateOnly(2027, 1, 1))!.Value.Start, plan.NextPollUtc);
+            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2027, 1, 1)).Single().Start, plan.NextPollUtc);
         }
     }
 
@@ -214,7 +214,7 @@ public class CoveragePlannerTests
     private static CoveragePlanner Planner(int backfillDays = 0, bool donation = false) =>
         new(SydneyDays, new BudgetOptions { InitialBackfillDays = backfillDays }, new PvOutputOptions { DonationMode = donation });
 
-    private static TimeWindow DaylightOf(int month, int day) => SydneyDays.Daylight(new DateOnly(2026, month, day))!.Value;
+    private static TimeWindow DaylightOf(int month, int day) => SydneyDays.DaylightPeriods(new DateOnly(2026, month, day)).Single();
 
     [Fact]
     public void First_run_fetches_today_from_the_start_of_daylight()

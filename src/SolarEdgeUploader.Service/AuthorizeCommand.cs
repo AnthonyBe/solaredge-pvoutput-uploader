@@ -20,6 +20,15 @@ public static class AuthorizeCommand
         var o = app.Options.SolarEdge;
         long siteId;
 
+        // The tokens are decryptable by any account that can read the file, so never save them into a folder that
+        // couldn't be locked down.
+        if (OperatingSystem.IsWindows() && !app.DataDirectorySecured)
+        {
+            Console.Error.WriteLine($"Couldn't restrict {app.Options.DataDirectory} to Administrators and SYSTEM, so the tokens won't be saved there.");
+            Console.Error.WriteLine("Run 'authorize' from an elevated (Administrator) prompt.");
+            return 1;
+        }
+
         if (code is not null)
         {
             // Manual mode: authorize --code <code> --site <site id>

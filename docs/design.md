@@ -56,8 +56,10 @@ call never makes an already-paid-for inverter range be fetched again.
 
 - From `coveredUntil − OverlapMinutes` (default 30, at most 120) to now, so recent data is re-read once to pick up late
   values. The cap keeps the overlap well inside one 12-hour request, so every poll moves the cursor forward.
-- Generation: only the parts that overlap each day's daylight window; there's no generation at night, so no credits
-  are spent on it. Consumption: whole local days, night included.
+- Generation: only the parts that overlap each day's daylight periods; there's no generation at night, so no credits
+  are spent on it. A local day can overlap two periods (at high latitudes in summer the padded evening runs past
+  midnight before a short night; or where the time zone is far from the longitude), and each is fetched separately
+  without the night between them. Consumption: whole local days, night included.
 - Split into ≤ 12-hour requests (a Sydney summer daylight window is ~15 hours, so a missed day costs 2 credits).
 - Never older than PVOutput accepts, or than SolarEdge keeps (1 year).
 - A window that has ended is fetched up to the end of its last 15-minute block (the day's final poll waits for that
@@ -95,7 +97,8 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
   confirms nothing stops the pass.
 - If writing `sent.json` fails after PVOutput accepted a batch, the entries stay recorded in memory and the write is
   retried at the start of the next pass, so they aren't sent twice.
-- Batches of 30 (100 with donation), oldest first, at most `MaxRequestsPerHour` requests per rolling hour.
+- Batches of 30 (100 with donation), strictly oldest first, at most `MaxRequestsPerHour` requests per rolling hour.
+  Batches carried over from a stopped pass keep their boundaries only where that doesn't break time order.
 - Only a 400 means "bad data": the batch is bisected down to the offending status, which is logged and skipped so it
   can't block the queue. A bisection interrupted by the hourly cap resumes where it left off on the next pass.
 - Anything else (connection errors, 404, 3xx, 5xx, rate limits) leaves statuses pending; the worker retries every
@@ -120,13 +123,21 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
   redirect URI with `HttpListener` until a redirect with this run's `state` arrives (stale tabs are ignored), and
   exchanges the code at `POST /v2/oauth2/token`.
 - Each refresh returns a new refresh token and the old one dies, so the new pair is written atomically (temp file +
-  replace) before it's used. If that write fails, the pair is kept in memory, used, and saved at the next opportunity.
-- Exchanges and refreshes run under a cross-process lock (`tokens.dat.lock`) and start from the file on disk, so the
-  service, `test` and a re-run `authorize` never refresh with a token another process has already rotated.
+  replace) before it's used. If that write fails, the pair is kept in memory, used, and saved at the next opportunity,
+  unless another process has written a newer authorisation or refresh to the file in the meantime, in which case that
+  newer one wins. **If the process stops before the save succeeds, the in-memory pair is lost and `authorize` has to be
+  run again** (the log says so when the save first fails).
+- Exchanges and refreshes run under a cross-process lock (`tokens.dat.lock`, waits up to 3 minutes) and start from the
+  file on disk, so the service, `test` and a re-run `authorize` never refresh with a token another process has already
+  rotated. Reading a still-valid access token doesn't take the lock.
+- The site is fixed when the process starts (data is stored per site). If `authorize` is run for a different site
+  while the service is running, its next SolarEdge call stops the service with a failure, and Windows restarts it on
+  the new site.
 - Tokens are encrypted with DPAPI, machine scope (so the `authorize` user and the service account can both read them),
   plus a fixed entropy string. Machine scope doesn't stop other local accounts, so the data folder's ACL does: the app
-  sets it to Administrators + SYSTEM (protected, no inheritance) whenever it runs elevated, and the install script
-  does the same for the config file and everything already in the data folder.
+  sets its owner to Administrators and its ACL to Administrators + SYSTEM (protected, no inheritance) whenever it runs
+  elevated, and `authorize` refuses to save tokens if that fails. The install script does the same for the config
+  file and everything already in the data folder.
 - `invalid_grant`, `invalid_request`, `invalid_client` and `unauthorized_client` mean the grant was refused: a clear
   "run authorize again" error, and the worker waits an hour between attempts (no credits are spent). Other OAuth
   errors, timeouts and unreadable replies are temporary and retried at the next poll with the stored grant.
@@ -136,8 +147,10 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
 - Expected failures (network, SolarEdge or PVOutput errors, malformed replies, file I/O) are logged and retried at the
   next planned poll; failed SolarEdge calls cost no credits.
 - After a credit-limit or re-authorise error, anything already fetched is still uploaded.
-- Anything unexpected is logged as fatal and the process exits non-zero, so the service's restart-on-failure actions
-  apply. `run` also exits non-zero (3) if no site has been authorised.
+- Anything unexpected is logged as fatal and the process exits non-zero. As a service, the non-zero code is reported to
+  the Service Control Manager in the STOPPED status (`ServiceBase.ExitCode`), and the installer sets the failure-actions
+  flag (`sc failureflag 1`), so restart-on-failure applies to that clean-but-failed stop as well as to crashes. `run`
+  also exits non-zero (3) if no site has been authorised.
 
 ## Open questions to confirm against the live API
 

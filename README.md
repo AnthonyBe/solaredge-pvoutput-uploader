@@ -53,8 +53,10 @@ It ships as one self-contained `SolarEdgeUploader.exe`, so there's no .NET runti
 Administrators and SYSTEM only, using the same config and data paths the app uses (including the
 `SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It stops if any step fails, refuses to
 install before `authorize` has been run, and installs a delayed-auto-start service with restart-on-failure. Pass
-`-ConfigPath <file>` to use a config somewhere else. The app also locks the data folder down itself when it's run
-elevated, so tokens saved by `authorize` are protected before the service is installed.
+`-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config`, and
+a `SOLAREDGE_UPLOADER_DataDirectory` override is copied into the service's environment. The app also locks the data
+folder down itself (owner Administrators, access Administrators and SYSTEM) when it's run elevated, and `authorize`
+won't save tokens if it can't, so they're protected before the service is installed.
 
 The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
 restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
@@ -144,8 +146,10 @@ SolarEdge's homeowner access is OAuth only; there's no long-lived API key. Acces
 returns a new refresh token, and a refresh token expires after 14 days without use. The service saves each new token
 before using it (if the save fails it keeps the new token in memory and keeps retrying) and refreshes at least weekly.
 If the authorisation is ever lost (for example the PC was off for more than two weeks), the log says so; run
-`authorize` again. That's safe to do while the service is running, but restart the service afterwards if you
-authorised a different site.
+`authorize` again. That's safe to do while the service is running; if you authorised a different site, the service
+stops on its next SolarEdge call and Windows restarts it on the new site. If saving a refreshed token ever fails, the
+service keeps using it from memory and keeps retrying the save, but a restart before the save succeeds means running
+`authorize` again.
 
 ## How it works
 

@@ -97,8 +97,8 @@ public static class Commands
         Console.WriteLine(tokens is null
             ? "SolarEdge access:  not authorised; run 'authorize'"
             : $"SolarEdge access:  site {tokens.SiteId}, refresh token issued {Local(tokens.RefreshTokenIssuedUtc, zone)} (expires after 14 days unused)");
-        if (app.Days.Daylight(app.Days.LocalDate(now)) is { } w)
-            Console.WriteLine($"Today's window:    {Local(w.Start, zone)} to {Local(w.End, zone)}");
+        foreach (var w in app.Days.DaylightPeriods(app.Days.LocalDate(now)))
+            Console.WriteLine($"Today's daylight:  {Local(w.Start, zone)} to {Local(w.End, zone)}");
         return 0;
     }
 

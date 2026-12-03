@@ -8,7 +8,8 @@
 
   The config file and the data folder (tokens, credit ledger, fetched data) are locked down to Administrators and
   SYSTEM only: any other access entries are removed and inheritance is turned off. The paths used are the ones the
-  app itself will use, including SOLAREDGE_UPLOADER_CONFIG and SOLAREDGE_UPLOADER_DataDirectory overrides.
+  app itself will use, including SOLAREDGE_UPLOADER_CONFIG and SOLAREDGE_UPLOADER_DataDirectory overrides, and the
+  service is installed with that config (--config) and that data folder (service environment).
 .EXAMPLE
   .\install-service.ps1
 .EXAMPLE
@@ -50,8 +51,6 @@ if (-not $ConfigPath) { $ConfigPath = $env:SOLAREDGE_UPLOADER_CONFIG }
 if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'uploader.json' }
 $ConfigPath = [System.IO.Path]::GetFullPath($ConfigPath)
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "$ConfigPath not found. Copy uploader.sample.json to uploader.json and edit it." }
-$defaultConfig = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'uploader.json'))
-$configArgs = if ($ConfigPath -ne $defaultConfig) { " --config `"$ConfigPath`"" } else { '' }
 
 & $exe validate --config $ConfigPath
 if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
@@ -76,7 +75,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $dataDir 'tokens.dat'))) {
     throw "No SolarEdge authorisation yet. Run '.\SolarEdgeUploader.exe authorize' first, then run this script again."
 }
 
-$binPath = "`"$exe`"$configArgs"
+# Always pass the config explicitly, so the service uses exactly the file validated and locked down above.
+$binPath = "`"$exe`" --config `"$ConfigPath`""
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
     Write-Host "Service $ServiceName already exists; updating it."
     Stop-Service -Name $ServiceName
@@ -87,8 +87,22 @@ if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
         -Description 'Uploads SolarEdge (Monitoring API v2) generation data to pvoutput.org' -StartupType Automatic | Out-Null
 }
 Invoke-Native 'Setting delayed automatic start' { sc.exe config $ServiceName start= delayed-auto }
-# Restart automatically after a crash: 1 min, 1 min, 5 min; reset the count after a day.
+
+# The service doesn't inherit this shell's environment. If the data folder came from SOLAREDGE_UPLOADER_DataDirectory,
+# give the service the same value so it finds the tokens checked above; otherwise remove any old value.
+$serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+$serviceEnv = @((Get-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction SilentlyContinue).Environment |
+    Where-Object { $_ -and $_ -notlike 'SOLAREDGE_UPLOADER_DataDirectory=*' })
+if ($env:SOLAREDGE_UPLOADER_DataDirectory) { $serviceEnv += "SOLAREDGE_UPLOADER_DataDirectory=$dataDir" }
+if ($serviceEnv.Count -gt 0) {
+    Set-ItemProperty -LiteralPath $serviceKey -Name Environment -Type MultiString -Value ([string[]]$serviceEnv)
+} else {
+    Remove-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction SilentlyContinue
+}
+# Restart automatically after a crash: 1 min, 1 min, 5 min; reset the count after a day. The failure flag makes a stop
+# with a non-zero exit code (the app's fatal-error path) count as a failure too, not just a crash.
 Invoke-Native 'Setting restart-on-failure' { sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/300000 }
+Invoke-Native 'Setting the failure-actions flag' { sc.exe failureflag $ServiceName 1 }
 
 Start-Service -Name $ServiceName
 Get-Service -Name $ServiceName | Format-Table Name, Status, StartType

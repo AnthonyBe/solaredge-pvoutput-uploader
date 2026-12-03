@@ -25,8 +25,12 @@ public sealed class AppServices : IDisposable
         var log = loggers.CreateLogger("Setup");
         if (OperatingSystem.IsWindows())
         {
-            try { SecureDirectory.Restrict(data); }
-            catch (Exception e) when (e is UnauthorizedAccessException or IOException or PrivilegeNotHeldException)
+            try
+            {
+                SecureDirectory.Restrict(data);
+                DataDirectorySecured = true;
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or InvalidOperationException)
             {
                 log.LogWarning("Couldn't restrict {Data} to Administrators and SYSTEM ({Message}). Run from an elevated prompt.", data, e.Message);
             }
@@ -47,7 +51,7 @@ public sealed class AppServices : IDisposable
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));
         OAuth.Refreshed += () => Ledger.RecordTokenRefresh(options.Budget.CountTokenRefreshes);
         Limiter = new CallsPerMinuteLimiter(options.Budget.Limits.CallsPerMinute, time);
-        SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"));
+        SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"), SiteId);
         PvOutput = new PvOutputClient(_http, options.PvOutput);
 
         // Fetched data belongs to one SolarEdge site and the sent log to one PVOutput system, so changing either
@@ -66,6 +70,9 @@ public sealed class AppServices : IDisposable
     }
 
     public UploaderOptions Options { get; }
+
+    /// <summary>True when the data folder's owner and ACL were set to Administrators/SYSTEM (Windows, elevated).</summary>
+    public bool DataDirectorySecured { get; }
 
     /// <summary>The SolarEdge site (config, else the authorised one); null before <c>authorize</c>.</summary>
     public long? SiteId { get; }

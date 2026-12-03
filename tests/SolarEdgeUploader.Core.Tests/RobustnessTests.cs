@@ -131,12 +131,61 @@ public class DaylightEdgeTests
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Pacific/Kiritimati");
         var days = new DaylightWindows(new LocationOptions { Latitude = 1.87, Longitude = -157.4, DaylightPaddingMinutes = 30 }, zone);
 
-        var w = days.Daylight(new DateOnly(2026, 12, 3));
+        var w = Assert.Single(days.DaylightPeriods(new DateOnly(2026, 12, 3)));
 
-        Assert.NotNull(w);
-        Assert.InRange(w.Value.Length, TimeSpan.FromHours(12.5), TimeSpan.FromHours(13.5));
-        var localStart = TimeZoneInfo.ConvertTime(w.Value.Start, zone);
+        Assert.InRange(w.Length, TimeSpan.FromHours(12.5), TimeSpan.FromHours(13.5));
+        var localStart = TimeZoneInfo.ConvertTime(w.Start, zone);
         Assert.InRange(localStart.Hour, 5, 7);
+    }
+}
+
+public class TwoDaylightPeriodTests
+{
+    // Fairbanks at midsummer: the padded evening of 20 June runs past local midnight (to about 01:15), then there's a
+    // short night before the next sunrise (about 02:30), so 21 June (local) overlaps two separate daylight periods.
+    private static readonly TimeZoneInfo Alaska = TimeZoneInfo.FindSystemTimeZoneById("America/Anchorage");
+    private static DaylightWindows Days => new(new LocationOptions { Latitude = 64.8, Longitude = -147.7, DaylightPaddingMinutes = 30 }, Alaska);
+    private static readonly DateOnly Midsummer = new(2026, 6, 21);
+
+    [Fact]
+    public void Both_periods_are_returned_without_the_night_between_them()
+    {
+        var periods = Days.DaylightPeriods(Midsummer);
+
+        Assert.Equal(2, periods.Count);
+        Assert.Equal(Days.LocalMidnight(Midsummer), periods[0].Start);           // yesterday's evening, after midnight
+        Assert.Equal(Days.LocalMidnight(Midsummer.AddDays(1)), periods[1].End);  // today's evening, up to midnight
+        Assert.True(periods[1].Start - periods[0].End >= TimeSpan.FromMinutes(30), "the night gap must not be covered");
+    }
+
+    [Fact]
+    public void Coverage_fetches_both_periods_and_skips_the_night()
+    {
+        var periods = Days.DaylightPeriods(Midsummer);
+        var planner = new CoveragePlanner(Days, new BudgetOptions(), new PvOutputOptions());
+        var now = Days.LocalMidnight(Midsummer.AddDays(1)) + TimeSpan.FromMinutes(5);
+
+        var ranges = planner.Plan(now, Days.LocalMidnight(Midsummer));
+
+        Assert.Contains(ranges, r => r.Start <= periods[0].Start && r.End >= periods[0].End);
+        Assert.Contains(ranges, r => r.Start <= periods[1].Start);
+        var gap = new TimeWindow(TelemetryParser.CeilToQuarterHour(periods[0].End), periods[1].Start);
+        Assert.DoesNotContain(ranges, r => r.Intersect(gap) is not null);
+    }
+
+    [Fact]
+    public void Polling_skips_the_night_and_resumes_at_the_second_period()
+    {
+        using var dir = new TempDir();
+        var periods = Days.DaylightPeriods(Midsummer);
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, Midsummer);
+        var planner = new PollPlanner(new BudgetOptions(), new SolarEdgeOptions(), Days);
+
+        var finalPoll = TelemetryParser.CeilToQuarterHour(periods[0].End);
+        ledger.RecordPoll(finalPoll);
+        var plan = planner.Plan(finalPoll + TimeSpan.FromMinutes(1), ledger);
+
+        Assert.Equal(periods[1].Start, plan.NextPollUtc);
     }
 }
 
@@ -148,10 +197,10 @@ public class CoverageEdgeTests
     [Fact]
     public void A_day_whose_last_block_was_unfinished_is_fetched_again()
     {
-        var day = SydneyDays.Daylight(new DateOnly(2026, 12, 2))!.Value;
+        var day = SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single();
         var coveredBeforeLastBlock = TelemetryParser.AlignToQuarterHour(day.End);   // last block was still running
 
-        var r = Planner().Plan(SydneyDays.Daylight(new DateOnly(2026, 12, 3))!.Value.Start + TimeSpan.FromMinutes(20), coveredBeforeLastBlock);
+        var r = Planner().Plan(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 3)).Single().Start + TimeSpan.FromMinutes(20), coveredBeforeLastBlock);
 
         Assert.Equal(2, r.Count);
         Assert.Equal(TelemetryParser.CeilToQuarterHour(day.End), r[0].End);
@@ -320,6 +369,39 @@ public class OAuthFailureTests
         Assert.NotEqual("old-refresh", store.Load()!.RefreshToken);
     }
 
+    [Fact]
+    public async Task An_unsaved_token_never_overwrites_a_newer_authorisation_from_another_process()
+    {
+        using var dir = new TempDir();
+        var (client, store, protector, _) = Make(dir, (_, _) => Rotate());
+        protector.Fail = true;
+        await client.GetAccessTokenAsync(false, CancellationToken.None);    // refreshed; save failed; pair held in memory
+        protector.Fail = false;
+
+        var authorizeElsewhere = new StoredTokens(2, "other-access", Now.AddHours(2), "other-refresh", Now);
+        store.Save(authorizeElsewhere);                                      // e.g. 'authorize' run for site 2
+
+        var (token, site) = await client.GetAccessTokenAsync(false, CancellationToken.None);
+
+        Assert.Equal(("other-access", 2L), (token, site));
+        Assert.Equal("other-refresh", store.Load()!.RefreshToken);
+    }
+
+    [Fact]
+    public async Task A_usable_access_token_is_read_without_waiting_for_the_cross_process_lock()
+    {
+        using var dir = new TempDir();
+        var store = new TokenStore(dir.File("tokens.dat"), new PlainTextTokenProtector());
+        store.Save(new StoredTokens(1, "valid", Now.AddHours(1), "r", Now));
+        var client = new OAuthClient(new HttpClient(new FakeHandler((_, _) => throw new InvalidOperationException())),
+            new SolarEdgeOptions { ClientId = "c", ClientSecret = "s" }, store, new FakeTimeProvider(Now), NullLogger.Instance);
+
+        using var heldElsewhere = FileLock.Acquire(store.Path + ".lock");   // e.g. 'authorize' mid-exchange
+        var (token, _) = await client.GetAccessTokenAsync(false, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("valid", token);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.OK, "not json")]
     [InlineData(HttpStatusCode.OK, "{\"access_token\":\"x\"}")]
@@ -341,6 +423,30 @@ public class OAuthFailureTests
         using var dir = new TempDir();
         var (client, _, _, _) = Make(dir, (_, _) => throw new TaskCanceledException("timeout"));
         await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAccessTokenAsync(false, CancellationToken.None));
+    }
+}
+
+public class SiteChangeTests
+{
+    [Fact]
+    public async Task Authorising_a_different_site_while_running_stops_rather_than_mixing_data()
+    {
+        using var dir = new TempDir();
+        var now = new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(now);
+        var store = new TokenStore(dir.File("tokens.dat"), new PlainTextTokenProtector());
+        store.Save(new StoredTokens(222, "access", now.AddHours(1), "refresh", now));   // re-authorised for site 222
+        var handler = new FakeHandler((_, _) => FakeHandler.Json(HttpStatusCode.OK, "{\"inverters\":{}}"));
+        var http = new HttpClient(handler);
+        var options = new SolarEdgeOptions { ClientId = "c", ClientSecret = "s" };
+        var oauth = new OAuthClient(http, options, store, time, NullLogger.Instance);
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 3));
+        using var limiter = new CallsPerMinuteLimiter(10, time);
+        var client = new SolarEdgeClient(http, options, oauth, ledger, limiter, time, NullLogger.Instance, pinnedSiteId: 111);
+
+        await Assert.ThrowsAsync<SiteChangedException>(() => client.GetInverterTelemetryAsync(new TimeWindow(now.AddHours(-1), now), [], CancellationToken.None));
+        Assert.Empty(handler.Requests);
+        Assert.Equal(0, ledger.Used);
     }
 }
 
@@ -439,6 +545,25 @@ public class UploaderFailureTests
         Assert.Equal([2, 1, 1], api.Batches.Select(b => b.Count));
         Assert.Equal(1, last.Sent);
         Assert.Equal(0, last.Pending);
+    }
+
+    [Fact]
+    public async Task After_a_partial_confirmation_older_statuses_still_go_first()
+    {
+        using var dir = new TempDir();
+        var all = Statuses(40);
+        var api = new ScriptedPvOutput(e => Ack(e.Take(1)));   // confirms only the first of each batch
+        var time = new FakeTimeProvider();
+        var uploader = new StatusUploader(api, new SentLog(dir.File("sent.json")), new PvOutputOptions { MaxRequestsPerHour = 1 }, time, NullLogger.Instance);
+
+        await uploader.UploadAsync(all, CancellationToken.None);   // sends 1–30, only 1 confirmed; 31–40 carried
+        time.Advance(TimeSpan.FromHours(1));
+        await uploader.UploadAsync(all, CancellationToken.None);
+
+        var second = api.Batches[1];
+        Assert.Equal(all[1].ToBatchEntry(), second[0]);            // entry 2, not entry 31
+        Assert.Equal(second.OrderBy(e => e, StringComparer.Ordinal), second);
+        Assert.Equal(29, second.Count);                               // 2–30; the carried 31–40 batch keeps its boundary
     }
 
     [Fact]

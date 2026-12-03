@@ -10,9 +10,11 @@ namespace SolarEdgeUploader.Service;
 /// <remarks>
 /// Expected failures (network, SolarEdge/PVOutput errors, malformed replies, file I/O) are logged and retried at the
 /// next planned poll. Anything else is logged as fatal and stops the service with a non-zero exit code, so Windows'
-/// restart-on-failure actions bring it back.
+/// restart-on-failure actions bring it back. As a service, that exit code is reported to the Service Control
+/// Manager in the STOPPED status (ServiceBase.ExitCode), and the installer sets the service's failure-actions flag so
+/// a stop with a non-zero code counts as a failure.
 /// </remarks>
-public sealed class UploaderWorker(AppServices app, ILogger<UploaderWorker> logger) : BackgroundService
+public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILogger<UploaderWorker> logger) : BackgroundService
 {
     private static readonly TimeSpan UploadRetry = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ReauthorizeWait = TimeSpan.FromHours(1);
@@ -34,8 +36,19 @@ public sealed class UploaderWorker(AppServices app, ILogger<UploaderWorker> logg
         {
             Failed = true;
             logger.LogCritical(e, "Uploader stopped unexpectedly: {Message}", e.Message);
-            throw;
+            if (OperatingSystem.IsWindows()) ReportFailureToServiceManager();
+            throw;   // the host stops (BackgroundServiceExceptionBehavior.StopHost)
         }
+    }
+
+    /// <summary>
+    /// The Windows service lifetime is a ServiceBase; a non-zero ExitCode is what it reports to the SCM when it stops.
+    /// (Calling Environment.Exit from here instead can deadlock with the host's own shutdown.)
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private void ReportFailureToServiceManager()
+    {
+        if (lifetime is System.ServiceProcess.ServiceBase service) service.ExitCode = 1;
     }
 
     private async Task RunAsync(CancellationToken stoppingToken)

@@ -42,13 +42,7 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
             return new UploadSummary(0, 0, 0, null);
         }
 
-        // Resume batches split on an earlier pass (keeping only entries still pending, in their current form),
-        // then everything else in normal-size batches.
-        var pendingSet = pending.ToHashSet(StringComparer.Ordinal);
-        var carried = _carryOver.Select(b => b.Where(pendingSet.Contains).ToList()).Where(b => b.Count > 0).ToList();
-        var inCarried = carried.SelectMany(b => b).ToHashSet(StringComparer.Ordinal);
-        var queue = new Queue<List<string>>(carried.Concat(
-            pending.Where(e => !inCarried.Contains(e)).Chunk(options.BatchSize).Select(c => c.ToList())));
+        var queue = new Queue<List<string>>(BuildBatches(pending));
         _carryOver = [];
 
         int sentCount = 0, rejected = 0, unconfirmed = 0;
@@ -128,6 +122,36 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
             logger.LogWarning("Upload paused with {Pending} statuses pending: {Reason}", left, why);
             return new UploadSummary(sentCount, rejected, left, why);
         }
+    }
+
+    /// <summary>
+    /// Batches in strict time order. Entries from a batch split on an earlier pass (still pending in their current
+    /// form) stay together as far as time order allows, so an interrupted bisection resumes; everything else goes in
+    /// normal-size batches. A carried batch is only broken where an older or newer pending entry falls inside it.
+    /// </summary>
+    private List<List<string>> BuildBatches(List<string> pendingInTimeOrder)
+    {
+        var carriedBatchOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < _carryOver.Count; i++)
+            foreach (var e in _carryOver[i])
+                carriedBatchOf.TryAdd(e, i);
+
+        var batches = new List<List<string>>();
+        var current = new List<string>();
+        var currentId = int.MinValue;
+        foreach (var entry in pendingInTimeOrder)
+        {
+            var id = carriedBatchOf.TryGetValue(entry, out var i) ? i : -1;
+            if (current.Count > 0 && (id != currentId || (id == -1 && current.Count == options.BatchSize)))
+            {
+                batches.Add(current);
+                current = [];
+            }
+            currentId = id;
+            current.Add(entry);
+        }
+        if (current.Count > 0) batches.Add(current);
+        return batches;
     }
 
     /// <summary>Sliding one-hour window capped at PvOutput.MaxRequestsPerHour.</summary>

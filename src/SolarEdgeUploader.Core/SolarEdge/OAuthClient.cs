@@ -34,8 +34,15 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
 
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    /// <summary>A rotated token pair that couldn't be saved yet. It is the only valid one, so it wins over the file.</summary>
+    /// <summary>A rotated token pair that couldn't be saved yet. It is the only valid one, so it wins over the file
+    /// unless the file has changed since (another process authorised or refreshed).</summary>
     private StoredTokens? _unsaved;
+
+    /// <summary>The refresh token that was in the file when <see cref="_unsaved"/> was obtained.</summary>
+    private string? _unsavedReplaces;
+
+    /// <summary>Token exchanges and refreshes can include a slow network call; wait long enough for one to finish.</summary>
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(3);
 
     /// <summary>Raised after each successful token refresh (for the credit ledger).</summary>
     public event Action? Refreshed;
@@ -67,7 +74,7 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         await _gate.WaitAsync(ct);
         try
         {
-            using var _ = FileLock.Acquire(LockPath);
+            using var _ = FileLock.Acquire(LockPath, LockTimeout);
             var response = await PostTokenAsync(new Dictionary<string, string>
             {
                 ["grant_type"] = "authorization_code",
@@ -79,6 +86,7 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
             var tokens = ToStored(siteId, response);
             store.Save(tokens);
             _unsaved = null;
+            _unsavedReplaces = null;
             return tokens;
         }
         finally
@@ -95,9 +103,14 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         await _gate.WaitAsync(ct);
         try
         {
-            using var _ = FileLock.Acquire(LockPath);
+            // Fast path, no cross-process lock: a usable access token in the file (written atomically) is enough.
+            // Only refreshing, or retrying an unsaved pair, needs the lock.
+            if (!forceRefresh && _unsaved is null && store.Load() is { } onDisk && IsUsable(onDisk))
+                return (onDisk.AccessToken, onDisk.SiteId);
+
+            using var _ = FileLock.Acquire(LockPath, LockTimeout);
             var tokens = Current() ?? throw new ReauthorizationRequiredException("No SolarEdge authorisation found. Run 'SolarEdgeUploader.exe authorize'.");
-            if (!forceRefresh && tokens.AccessTokenExpiresUtc - time.GetUtcNow() > RefreshMargin)
+            if (!forceRefresh && IsUsable(tokens))
                 return (tokens.AccessToken, tokens.SiteId);
 
             tokens = await RefreshLockedAsync(tokens, ct);
@@ -115,7 +128,7 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         await _gate.WaitAsync(ct);
         try
         {
-            using var _ = FileLock.Acquire(LockPath);
+            using var _ = FileLock.Acquire(LockPath, LockTimeout);
             var tokens = Current();
             if (tokens is null || time.GetUtcNow() - tokens.RefreshTokenIssuedUtc < KeepAliveInterval) return false;
             logger.LogInformation("Refreshing the SolarEdge token to keep the authorisation alive (unused for {Days:F0} days)",
@@ -129,15 +142,32 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         }
     }
 
-    /// <summary>The newest token pair: an unsaved rotated pair (retrying its save first), else the file.</summary>
+    private bool IsUsable(StoredTokens t) => t.AccessTokenExpiresUtc - time.GetUtcNow() > RefreshMargin;
+
+    /// <summary>
+    /// The newest token pair (call under the file lock). An unsaved rotated pair wins, and its save is retried, but
+    /// only while the file still holds the grant it replaced: if another process has since written a new
+    /// authorisation or refresh, that one is newer and is kept.
+    /// </summary>
     private StoredTokens? Current()
     {
-        if (_unsaved is { } pending)
+        var onDisk = store.Load();
+        if (_unsaved is not { } pending) return onDisk;
+
+        if (onDisk is not null && onDisk.RefreshToken != _unsavedReplaces)
         {
-            if (TrySave(pending)) _unsaved = null;
-            return pending;
+            logger.LogWarning("The SolarEdge token file was updated by another process; using that instead of the unsaved refreshed token.");
+            _unsaved = null;
+            _unsavedReplaces = null;
+            return onDisk;
         }
-        return store.Load();
+
+        if (TrySave(pending))
+        {
+            _unsaved = null;
+            _unsavedReplaces = null;
+        }
+        return pending;
     }
 
     private bool TrySave(StoredTokens tokens)
@@ -179,9 +209,19 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
             throw new HttpRequestException($"SolarEdge token endpoint error ({e.Error}: {e.Description}); will retry.");
         }
 
-        // Save before anything else: the previous refresh token is already dead.
+        // Save before anything else: the previous refresh token is already dead. If the save fails, keep the new pair
+        // in memory (remembering which grant it replaced) and retry; a restart before that succeeds loses it.
         var updated = ToStored(current.SiteId, response);
-        _unsaved = TrySave(updated) ? null : updated;
+        if (TrySave(updated))
+        {
+            _unsaved = null;
+            _unsavedReplaces = null;
+        }
+        else
+        {
+            _unsavedReplaces = _unsaved is null ? current.RefreshToken : _unsavedReplaces;
+            _unsaved = updated;
+        }
         logger.LogDebug("SolarEdge access token refreshed; valid until {Expiry:u}", updated.AccessTokenExpiresUtc);
         Refreshed?.Invoke();
         return updated;

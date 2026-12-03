@@ -44,17 +44,17 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         var candidate = last is null ? nowUtc : last.Value + interval;
         if (candidate < nowUtc) candidate = nowUtc;
 
-        // Inside today's window: poll then, but make sure the window's last data (just after sunset) is collected.
-        var today = daylight.LocalDate(candidate);
-        if (daylight.PollingWindow(today, budget.EffectiveDaylightOnly) is { } window)
-        {
-            if (window.Contains(candidate))
-                return new PollPlan(candidate, interval, left, false, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
+        // Inside a window: poll then.
+        var windows = daylight.PollingWindows(daylight.LocalDate(candidate), budget.EffectiveDaylightOnly);
+        if (windows.Any(w => w.Contains(candidate)))
+            return new PollPlan(candidate, interval, left, false, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
 
-            // Final poll once the window's last 15-minute block has finished, so that block is fetched complete.
-            var finalPoll = SolarEdge.TelemetryParser.CeilToQuarterHour(window.End);
-            if (candidate >= window.End && last is { } l && l < finalPoll && nowUtc < finalPoll + max)
-                return new PollPlan(finalPoll > nowUtc ? finalPoll : nowUtc, interval, left, false, "final poll of the day");
+        // Just after a window: one final poll once its last 15-minute block has finished, so that block is fetched complete.
+        if (windows.LastOrDefault(w => w.End <= candidate) is { Length.Ticks: > 0 } ended)
+        {
+            var finalPoll = SolarEdge.TelemetryParser.CeilToQuarterHour(ended.End);
+            if (last is { } l && l < finalPoll && nowUtc < finalPoll + max)
+                return new PollPlan(finalPoll > nowUtc ? finalPoll : nowUtc, interval, left, false, "final poll of the daylight period");
         }
 
         var next = NextWindowStart(candidate) ?? candidate;
@@ -67,8 +67,9 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         var total = TimeSpan.Zero;
         var range = new TimeWindow(from, until);
         for (var d = daylight.LocalDate(from); daylight.LocalMidnight(d) < until; d = d.AddDays(1))
-            if (daylight.PollingWindow(d, budget.EffectiveDaylightOnly) is { } w && range.Intersect(w) is { } overlap)
-                total += overlap.Length;
+            foreach (var w in daylight.PollingWindows(d, budget.EffectiveDaylightOnly))
+                if (range.Intersect(w) is { } overlap)
+                    total += overlap.Length;
         return total;
     }
 
@@ -78,9 +79,11 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         var day = daylight.LocalDate(from);
         for (var i = 0; i < 400; i++, day = day.AddDays(1))
         {
-            if (daylight.PollingWindow(day, budget.EffectiveDaylightOnly) is not { } w) continue;
-            if (w.Contains(from)) return from;
-            if (w.Start >= from) return w.Start;
+            foreach (var w in daylight.PollingWindows(day, budget.EffectiveDaylightOnly))
+            {
+                if (w.Contains(from)) return from;
+                if (w.Start >= from) return w.Start;
+            }
         }
         return null;
     }
