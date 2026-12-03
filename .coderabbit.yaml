@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/**/*.cs"
+      instructions: |
+        This is a Windows service that spends a limited monthly allowance of SolarEdge API credits
+        (Free tier: 2,000 credits/month, 10 calls/min; every successful call costs 1 credit).
+        Flag anything that could:
+        - make extra or repeated SolarEdge calls (loops, retries without limits, polling at night);
+        - lose the rotated OAuth refresh token (it must be saved before use; losing it needs a manual re-authorise);
+        - log or expose secrets (client secret, access/refresh tokens, PVOutput API key);
+        - send PVOutput statuses with energy that goes backwards within a day, or overwrite fields another
+          uploader owns (only v1/v2, plus v3/v4/v6 when enabled, are ours);
+        - mishandle time zones or daylight-saving changes (SolarEdge timestamps are UTC, PVOutput's are local).
+    - path: "tests/**/*.cs"
+      instructions: |
+        xUnit tests. Check that edge cases are covered (DST changes, midnight, empty/malformed API responses,
+        429 rate vs credit limits, token rotation) and that tests don't depend on the real clock or network.
+    - path: "**/*.ps1"
+      instructions: |
+        Install scripts run elevated. Check ACLs keep the config and data folder to Administrators and SYSTEM.
+chat:
+  auto_reply: true

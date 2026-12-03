@@ -1,0 +1,34 @@
+{
+  "SolarEdge": {
+    "ClientId": "YOUR-SITE-ACCESS-APP-CLIENT-ID",
+    "ClientSecret": "YOUR-SITE-ACCESS-APP-CLIENT-SECRET",
+    "RedirectUri": "http://localhost:8765/callback",
+    "InverterSerials": [],
+    "UploadConsumption": false,
+    "UploadVoltage": false
+  },
+  "PvOutput": {
+    "ApiKey": "YOUR-PVOUTPUT-API-KEY",
+    "SystemId": 12345,
+    "StatusIntervalMinutes": 5,
+    "DonationMode": false,
+    "MaxRequestsPerHour": 20,
+    "DryRun": false
+  },
+  "Budget": {
+    "Tier": "Free",
+    "BillingCycleDay": 1,
+    "BudgetFraction": 0.85,
+    "MinPollMinutes": 15,
+    "MaxPollMinutes": 120,
+    "CountTokenRefreshes": true,
+    "InitialBackfillDays": 0
+  },
+  "Location": {
+    "Latitude": -33.87,
+    "Longitude": 151.21,
+    "DaylightPaddingMinutes": 30
+  },
+  "TimeZone": "Australia/Sydney",
+  "DataDirectory": "C:\\ProgramData\\SolarEdgeUploader"
+}
