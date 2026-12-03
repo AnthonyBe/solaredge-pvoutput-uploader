@@ -59,11 +59,26 @@ public static class AuthorizeCommand
                 Console.Error.WriteLine(error);
                 return 1;
             }
-            if (returnedState != state)
+            if (OAuthCallback.Check(returnedState, state) == CallbackMatch.Mismatch)
             {
-                Console.Error.WriteLine("The state in the redirect doesn't match this request. Start again.");
+                Console.Error.WriteLine("That redirect is from an earlier attempt. Run 'authorize' again and use the link it opens.");
                 return 1;
             }
+        }
+
+        // SolarEdge sends no state/marker back, so a redirect can't be proven to come from this run. Before replacing an
+        // existing authorisation with one for a different site, ask.
+        long? savedSite = null;
+        try { savedSite = app.Tokens.Load()?.SiteId; }
+        catch (ReauthorizationRequiredException) { /* unreadable file: nothing worth keeping */ }
+        var conflicts = new[] { (Site: o.SiteId, What: "configured (SolarEdge.SiteId)"), (Site: savedSite, What: "already authorised") }
+            .Where(c => c.Site is { } s && s != siteId)
+            .Select(c => $"site {c.Site} is {c.What}")
+            .ToList();
+        if (conflicts.Count > 0 && !Confirm($"This approval is for SolarEdge site {siteId}, but {string.Join(" and ", conflicts)}. Save it anyway? [y/N] "))
+        {
+            Console.Error.WriteLine("Not saved.");
+            return 1;
         }
 
         try
@@ -132,25 +147,42 @@ public static class AuthorizeCommand
                 continue;
             }
 
-            // A redirect from an older attempt (e.g. a stale browser tab) carries a different state: ignore it and keep
-            // listening for this run's.
+            // A redirect from an older attempt (e.g. a stale browser tab) carries a different marker: ignore it and keep
+            // listening for this run's. SolarEdge may not echo a marker at all; that's accepted.
             var url = ctx.Request.Url?.ToString();
-            var state = ctx.Request.QueryString["state"];
-            if (state != expectedState)
+            var marker = OAuthCallback.Marker(ctx.Request.QueryString["state"], ctx.Request.QueryString["external_id"]);
+            if (OAuthCallback.Check(marker, expectedState) == CallbackMatch.Mismatch)
             {
                 await RespondAsync(ctx, 400, "That sign-in link is from an earlier attempt. Use the one the console just opened.");
                 Console.WriteLine("Ignored a redirect from an earlier attempt; still waiting...");
                 continue;
             }
 
-            await RespondAsync(ctx, 200, ctx.Request.QueryString["error"] is null
-                ? "Done. You can close this tab and go back to the console."
-                : "SolarEdge reported an error; see the console.");
+            // Only a real SolarEdge redirect ends the wait: one with code and site_id, or an OAuth error. Anything else
+            // on the callback path (a reload, a bare /callback) is answered and ignored.
+            var isError = !string.IsNullOrEmpty(ctx.Request.QueryString["error"]);
+            if (!isError && !OAuthCallback.TryParse(url, out _, out _, out _, out var why))
+            {
+                await RespondAsync(ctx, 400, $"This isn't a SolarEdge sign-in redirect ({why}). Approve access in the SolarEdge tab.");
+                Console.WriteLine($"Ignored a request without a code ({why}); still waiting...");
+                continue;
+            }
+
+            await RespondAsync(ctx, 200, isError
+                ? "SolarEdge reported an error; see the console."
+                : "Done. You can close this tab and go back to the console.");
             return url;
         }
 
         Console.WriteLine("Timed out waiting for the redirect.");
         return null;
+    }
+
+    private static bool Confirm(string question)
+    {
+        Console.Write(question);
+        var answer = Console.ReadLine()?.Trim();
+        return answer is not null && (answer.Equals("y", StringComparison.OrdinalIgnoreCase) || answer.Equals("yes", StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task RespondAsync(HttpListenerContext ctx, int status, string message)
