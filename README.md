@@ -3,7 +3,7 @@
 A small Windows program that runs in the background on a PC at home. It collects your solar production from your
 SolarEdge inverter and uploads it to [PVOutput.org](https://pvoutput.org).
 
-It replaces PVOutput's built-in **SolarEdge Auto Uploader**. That stopped working in November 2026, when SolarEdge
+It replaces PVOutput's built-in **SolarEdge Auto Uploader**. That stopped working on 3rd November 2026, when SolarEdge
 switched off its old (v1) Monitoring API and the "API key" that went with it. This program uses SolarEdge's new
 **SolarEdge ONE Monitoring API (v2)** instead.
 
