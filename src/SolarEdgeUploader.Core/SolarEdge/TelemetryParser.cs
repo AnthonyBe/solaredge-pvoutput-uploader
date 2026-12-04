@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using SolarEdgeUploader.Core.Data;
+using SolarEdgeUploader.Core.Time;
 
 namespace SolarEdgeUploader.Core.SolarEdge;
 
@@ -144,16 +145,8 @@ public static class TelemetryParser
     };
 
     /// <summary>The end of the 15-minute window containing <paramref name="utc"/> (unchanged if already on a boundary).</summary>
-    public static DateTimeOffset CeilToQuarterHour(DateTimeOffset utc)
-    {
-        var floor = AlignToQuarterHour(utc);
-        return floor == utc ? floor : floor + Bucket.Length;
-    }
+    public static DateTimeOffset CeilToQuarterHour(DateTimeOffset utc) => QuarterHour.Ceil(utc);
 
     /// <summary>The start of the 15-minute window containing <paramref name="utc"/>.</summary>
-    public static DateTimeOffset AlignToQuarterHour(DateTimeOffset utc)
-    {
-        var ticks = utc.UtcTicks - utc.UtcTicks % Bucket.Length.Ticks;
-        return new DateTimeOffset(ticks, TimeSpan.Zero);
-    }
+    public static DateTimeOffset AlignToQuarterHour(DateTimeOffset utc) => QuarterHour.Floor(utc);
 }

@@ -130,6 +130,19 @@ public class UploaderEngineTests
     }
 
     [Fact]
+    public async Task A_poll_spends_no_more_than_the_planner_allows()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 3, 11));
+        rig.Coverage.GenerationCoveredUntilUtc = Local(2026, 11, 29, 12);
+
+        var poll = await rig.Engine.PollAsync(CancellationToken.None, maxCalls: 1);   // the rest is reserved
+
+        Assert.Equal(1, poll.Calls);
+        Assert.True(poll.MoreToFetch);
+    }
+
+    [Fact]
     public async Task Polling_stops_before_exceeding_the_monthly_allowance()
     {
         using var dir = new TempDir();

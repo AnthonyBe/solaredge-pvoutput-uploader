@@ -169,7 +169,7 @@ public class TwoDaylightPeriodTests
 
         Assert.Contains(ranges, r => r.Start <= periods[0].Start && r.End >= periods[0].End);
         Assert.Contains(ranges, r => r.Start <= periods[1].Start);
-        var gap = new TimeWindow(TelemetryParser.CeilToQuarterHour(periods[0].End), periods[1].Start);
+        var gap = new TimeWindow(TelemetryParser.CeilToQuarterHour(periods[0].End), QuarterHour.Floor(periods[1].Start));
         Assert.DoesNotContain(ranges, r => r.Intersect(gap) is not null);
     }
 
@@ -181,11 +181,14 @@ public class TwoDaylightPeriodTests
         var ledger = new CreditLedger(dir.File("credits.json"), 1, Midsummer);
         var planner = new PollPlanner(new BudgetOptions(), new SolarEdgeOptions(), Days);
 
-        var finalPoll = TelemetryParser.CeilToQuarterHour(periods[0].End);
+        var windows = Days.PollingWindows(Midsummer, daylightOnly: true);
+        Assert.Equal(2, windows.Count);
+        var finalPoll = Days.FinalPollAfter(windows[0]);
         ledger.RecordPoll(finalPoll);
         var plan = planner.Plan(finalPoll + TimeSpan.FromMinutes(1), ledger);
 
-        Assert.Equal(periods[1].Start, plan.NextPollUtc);
+        Assert.Equal(windows[1].Start, plan.NextPollUtc);
+        Assert.True(windows[1].Start > periods[1].Start, "polling starts after sunrise, not at the padded start");
     }
 }
 
@@ -249,6 +252,81 @@ public class MidnightSunEdgeTests
         var o = ValidOptions(Path.GetTempPath());
         o.Location.DaylightPaddingMinutes = minutes;
         Assert.Equal(invalid, o.Validate().Any(e => e.Contains("DaylightPaddingMinutes", StringComparison.Ordinal)));
+    }
+}
+
+public class PollingScheduleTests
+{
+    private static readonly DateOnly Day = new(2026, 12, 4);
+
+    [Fact]
+    public void Polling_starts_one_block_after_sunrise_and_ends_at_sunset()
+    {
+        var sun = SunCalculator.Calculate(Day, SydneyLocation.Latitude, SydneyLocation.Longitude);
+        var window = SydneyDays.PollingWindows(Day, daylightOnly: true).Single();
+
+        Assert.Equal(QuarterHour.Ceil(sun.Sunrise!.Value) + QuarterHour.Length, window.Start);   // ~06:00 for a ~05:38 sunrise
+        Assert.Equal(sun.Sunset!.Value, window.End);
+        Assert.True(window.Start > SydneyDays.DaylightPeriods(Day).Single().Start);
+    }
+
+    [Fact]
+    public void Paid_tiers_still_poll_all_day()
+    {
+        Assert.Equal(SydneyDays.LocalDay(Day), SydneyDays.PollingWindows(Day, daylightOnly: false).Single());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(600)]
+    public void No_credit_is_spent_on_a_range_too_short_for_a_complete_block(int secondsAfterStart)
+    {
+        // The 0.1.3 bug: a poll right at the start of the padded window asked for a zero-length range. Any range
+        // shorter than one block (here, up to 14 minutes after the block boundary) holds nothing complete.
+        var planner = new CoveragePlanner(SydneyDays, new BudgetOptions(), new PvOutputOptions());
+        var yesterdaysFinal = QuarterHour.Ceil(SydneyDays.DaylightPeriods(Day.AddDays(-1)).Single().End);
+        var blockStart = QuarterHour.Floor(SydneyDays.DaylightPeriods(Day).Single().Start);
+        var now = blockStart + TimeSpan.FromSeconds(Math.Min(secondsAfterStart, 14 * 60));
+
+        Assert.Empty(planner.Plan(now, yesterdaysFinal));
+    }
+
+    [Fact]
+    public void A_whole_simulated_summer_day_spends_credits_only_while_there_is_something_to_fetch()
+    {
+        using var dir = new TempDir();
+        var budget = new BudgetOptions();
+        var planner = new PollPlanner(budget, new SolarEdgeOptions(), SydneyDays);
+        var coverage = new CoveragePlanner(SydneyDays, budget, new PvOutputOptions());
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, Day);
+        var polling = SydneyDays.PollingWindows(Day, true).Single();
+        var finalPoll = SydneyDays.FinalPollAfter(polling);
+        DateTimeOffset? covered = QuarterHour.Ceil(SydneyDays.DaylightPeriods(Day.AddDays(-1)).Single().End);
+
+        var now = SydneyDays.LocalMidnight(Day);
+        var calls = new List<(DateTimeOffset At, TimeWindow Range)>();
+        while (true)
+        {
+            var next = planner.Plan(now, ledger).NextPollUtc;
+            if (next >= SydneyDays.LocalMidnight(Day.AddDays(1))) break;
+            now = next;
+            foreach (var r in coverage.Plan(now, covered))
+            {
+                calls.Add((now, r));
+                ledger.RecordCall();
+                covered = CoveragePlanner.CoveredAfterFetch(r.End < now ? r.End : now);
+            }
+            ledger.RecordPoll(now);
+        }
+
+        Assert.All(calls, c => Assert.True(c.Range.Length >= QuarterHour.Length, $"short range at {c.At:u}"));
+        Assert.Equal(polling.Start, calls[0].At);                                    // first poll one block after sunrise...
+        Assert.Equal(QuarterHour.Floor(SydneyDays.DaylightPeriods(Day).Single().Start), calls[0].Range.Start);   // ...fetches from before dawn
+        Assert.Equal(finalPoll, calls[^1].At);                                       // last poll: the final one
+        Assert.Equal(QuarterHour.Ceil(SydneyDays.DaylightPeriods(Day).Single().End), calls[^1].Range.End);
+        Assert.DoesNotContain(calls, c => c.At > polling.End && c.At < finalPoll);  // nothing between sunset and final
+        Assert.InRange(calls.Count, 50, 62);                                         // ~14 h at the ~15-16 min summer rate, +1 final
     }
 }
 

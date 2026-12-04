@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.4 — 2026-12-04
+
+### Fewer wasted credits on the Free tier
+- Polling now starts at the end of the first complete 15-minute block after sunrise (15–30 minutes after sunrise)
+  instead of at sunrise − 30 minutes. Pre-dawn polls came back empty because the inverter wasn't awake yet. The first
+  poll still fetches from sunrise − `DaylightPaddingMinutes`, so no data is lost.
+- Regular polls stop at sunset, and one final poll after sunset + `DaylightPaddingMinutes` collects the rest of the
+  day. Evening polls in the padding found almost nothing. Credits for the final polls are reserved, and regular polls
+  stop rather than spend them. The final poll is also made on a first run after sunset, and after a restart past
+  midnight when sunset + padding falls after midnight. A poll at the start of a window, and the number of calls a
+  catch-up poll may make, also respect the reserve; the worker re-plans when it wakes before polling.
+- Where the sun sets after local midnight (high latitudes), a solar period cut at midnight gets one final poll, after
+  the real sunset, instead of one at midnight.
+- A request too short to hold a complete 15-minute block is never sent. 0.1.3 spent a credit on a zero-length range
+  when a poll landed exactly on the start of the day's window.
+- Together that's about 4–5 credits a day back (~140 a month), so polling in a Sydney summer is about every
+  15–16 minutes instead of 16–17.
+- `status` shows today's fetch window and polling window separately, with the time of the final poll.
+
+### Documentation
+- README rewritten for people who aren't technical: what the service does and *why* (credit budget, one call per
+  poll, daylight-only polling, 15→5-minute slots, generation only, locked-down files), and a step-by-step install
+  covering PVOutput, the SolarEdge developer account and application (with places for screenshots), PowerShell,
+  setting the credit cycle day, locking `uploader.json` before secrets go in, editing it, authorising, testing, a dry run, installing, checking, updating, uninstalling and
+  troubleshooting.
+
 ## 0.1.3 — 2026-12-03
 
 - `Budget.CountTokenRefreshes` now defaults to `false`. On a live Free-tier account, the developer console's credit

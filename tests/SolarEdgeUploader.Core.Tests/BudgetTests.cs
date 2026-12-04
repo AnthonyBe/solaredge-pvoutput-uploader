@@ -146,7 +146,7 @@ public class PollPlannerTests
         using (dir)
         {
             var plan = planner.Plan(Local(2026, 12, 1, 23), ledger);
-            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single().Start, plan.NextPollUtc);
+            Assert.Equal(SydneyDays.PollingWindows(new DateOnly(2026, 12, 2), true).Single().Start, plan.NextPollUtc);
         }
     }
 
@@ -168,18 +168,130 @@ public class PollPlannerTests
         var (planner, ledger, dir) = Make(new BudgetOptions());
         using (dir)
         {
-            var end = SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 1)).Single().End;
-            var lastBlockEnd = TelemetryParser.CeilToQuarterHour(end);
-            Assert.NotEqual(end, lastBlockEnd);   // the window doesn't end on a quarter hour
+            var window = SydneyDays.PollingWindows(new DateOnly(2026, 12, 1), true).Single();   // ends at sunset
+            var end = window.End;
+            var lastBlockEnd = SydneyDays.FinalPollAfter(window);
+            var paddedEnd = SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 1)).Single().End;
+            Assert.Equal(TelemetryParser.CeilToQuarterHour(paddedEnd), lastBlockEnd);   // last block of sunset + padding
 
             ledger.RecordPoll(end - TimeSpan.FromMinutes(5));
             var plan = planner.Plan(end - TimeSpan.FromMinutes(4), ledger);
-            Assert.Equal(lastBlockEnd, plan.NextPollUtc);   // once the window's last 15-minute block has finished
+            Assert.Equal(lastBlockEnd, plan.NextPollUtc);   // no polls between sunset and the final poll
             Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
 
             ledger.RecordPoll(lastBlockEnd);
-            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2026, 12, 2)).Single().Start, planner.Plan(lastBlockEnd + TimeSpan.FromMinutes(1), ledger).NextPollUtc);
+            Assert.Equal(SydneyDays.PollingWindows(new DateOnly(2026, 12, 2), true).Single().Start, planner.Plan(lastBlockEnd + TimeSpan.FromMinutes(1), ledger).NextPollUtc);
         }
+    }
+
+    [Fact]
+    public void A_first_run_after_sunset_still_makes_the_final_poll()
+    {
+        var (planner, ledger, dir) = Make(new BudgetOptions());
+        using (dir)
+        {
+            var window = SydneyDays.PollingWindows(new DateOnly(2026, 12, 1), true).Single();
+            var plan = planner.Plan(window.End + TimeSpan.FromMinutes(10), ledger);   // nothing recorded yet
+
+            Assert.Equal(SydneyDays.FinalPollAfter(window), plan.NextPollUtc);
+            Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Credits_reserved_for_final_polls_are_not_spent_on_regular_polls()
+    {
+        var budget = new BudgetOptions { MonthlyCredits = 100, BudgetFraction = 1.0 };
+        var (planner, ledger, dir) = Make(budget);
+        using (dir)
+        {
+            var day = new DateOnly(2026, 12, 31);                       // last day of the cycle: one final poll to come
+            var window = SydneyDays.PollingWindows(day, true).Single();
+            var noon = Local(2026, 12, 31, 12);
+            ledger.RecordPoll(noon - TimeSpan.FromHours(3));            // longer ago than MaxPollMinutes
+            ledger.RecordCall(98);
+
+            Assert.Equal(noon, planner.Plan(noon, ledger).NextPollUtc);   // 2 left: one regular poll, one final
+
+            ledger.RecordCall();                                          // 1 left: it's the final poll's
+            var plan = planner.Plan(noon, ledger);
+            Assert.Equal(SydneyDays.FinalPollAfter(window), plan.NextPollUtc);
+            Assert.Contains("kept for final polls", plan.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void The_first_poll_of_a_window_respects_the_final_poll_reserve()
+    {
+        var budget = new BudgetOptions { MonthlyCredits = 100, BudgetFraction = 1.0 };
+        var (planner, ledger, dir) = Make(budget);
+        using (dir)
+        {
+            var window = SydneyDays.PollingWindows(new DateOnly(2026, 12, 31), true).Single();
+            var night = Local(2026, 12, 31, 2);
+            ledger.RecordPoll(night - TimeSpan.FromHours(5));
+            ledger.RecordCall(99);                                   // 1 left, and it's the final poll's
+
+            var plan = planner.Plan(night, ledger);
+
+            Assert.Equal(SydneyDays.FinalPollAfter(window), plan.NextPollUtc);   // not the window start
+            Assert.Equal(1, plan.MaxCalls);
+        }
+    }
+
+    [Fact]
+    public void Regular_polls_may_spend_only_unreserved_credits()
+    {
+        var budget = new BudgetOptions { MonthlyCredits = 100, BudgetFraction = 1.0 };
+        var (planner, ledger, dir) = Make(budget);
+        using (dir)
+        {
+            var noon = Local(2026, 12, 30, 12);                      // two final polls still to come
+            ledger.RecordPoll(noon - TimeSpan.FromHours(3));
+            ledger.RecordCall(95);
+
+            Assert.Equal(3, planner.Plan(noon, ledger).MaxCalls);    // 5 left − 2 reserved
+        }
+    }
+
+    [Fact]
+    public void A_window_cut_at_midnight_gets_one_final_poll_after_the_real_sunset()
+    {
+        // Fairbanks in June: the sun sets after local midnight, so the polling window is cut at midnight and carries on.
+        var fairbanks = new DaylightWindows(new LocationOptions { Latitude = 64.84, Longitude = -147.72, DaylightPaddingMinutes = 30 },
+            TimeZoneInfo.FindSystemTimeZoneById("America/Anchorage"));
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 6, 1));
+        var planner = new PollPlanner(new BudgetOptions(), new SolarEdgeOptions(), fairbanks);
+
+        var day = new DateOnly(2026, 6, 20);
+        var evening = fairbanks.PollingWindows(day, true)[^1];
+        var morning = fairbanks.PollingWindows(day.AddDays(1), true)[0];
+        Assert.Equal(evening.End, morning.Start);                    // cut at midnight, same solar period
+
+        Assert.Equal(fairbanks.FinalPollAfter(morning), planner.FinalPollFor(evening));   // after the real sunset, ~00:30+
+        Assert.Equal(1, planner.FinalPollsBetween(evening.Start, morning.End + TimeSpan.FromMinutes(1)));   // reserved once
+    }
+
+    [Fact]
+    public void A_final_poll_after_midnight_is_still_found_after_a_restart()
+    {
+        // Madrid in June with 3 hours' padding: sunset ~21:50, so the final poll is after midnight.
+        var madrid = new DaylightWindows(new LocationOptions { Latitude = 40.42, Longitude = -3.70, DaylightPaddingMinutes = 180 },
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Madrid"));
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 6, 1));
+        var planner = new PollPlanner(new BudgetOptions(), new SolarEdgeOptions(), madrid);
+
+        var window = madrid.PollingWindows(new DateOnly(2026, 6, 21), true).Single();
+        var finalPoll = madrid.FinalPollAfter(window);
+        Assert.Equal(new DateOnly(2026, 6, 22), madrid.LocalDate(finalPoll));
+
+        ledger.RecordPoll(window.End - TimeSpan.FromMinutes(5));
+        var plan = planner.Plan(finalPoll - TimeSpan.FromMinutes(10), ledger);   // restarted just after midnight
+
+        Assert.Equal(finalPoll, plan.NextPollUtc);
+        Assert.Contains("final", plan.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -191,7 +303,7 @@ public class PollPlannerTests
             ledger.RecordCall(1700);
             var plan = planner.Plan(Local(2026, 12, 20, 10), ledger);
             Assert.True(plan.BudgetExhausted);
-            Assert.Equal(SydneyDays.DaylightPeriods(new DateOnly(2027, 1, 1)).Single().Start, plan.NextPollUtc);
+            Assert.Equal(SydneyDays.PollingWindows(new DateOnly(2027, 1, 1), true).Single().Start, plan.NextPollUtc);
         }
     }
 
@@ -239,7 +351,7 @@ public class CoveragePlannerTests
     {
         var now = Local(2026, 12, 3, 11);
         var r = Planner().Plan(now, null).Single();
-        Assert.Equal(DaylightOf(12, 3).Start, r.Start);
+        Assert.Equal(QuarterHour.Floor(DaylightOf(12, 3).Start), r.Start);   // from the block boundary
         Assert.Equal(now, r.End);
     }
 
@@ -258,7 +370,7 @@ public class CoveragePlannerTests
         var yesterdayEnd = FinalPollCoverage(DaylightOf(12, 2).End);
         var now = DaylightOf(12, 3).Start + TimeSpan.FromMinutes(20);
         var r = Planner().Plan(now, yesterdayEnd).Single();
-        Assert.Equal(DaylightOf(12, 3).Start, r.Start);
+        Assert.Equal(QuarterHour.Floor(DaylightOf(12, 3).Start), r.Start);   // from the block boundary
     }
 
     [Fact]
@@ -270,10 +382,10 @@ public class CoveragePlannerTests
         Assert.All(r, w => Assert.True(w.Length <= CoveragePlanner.MaxRequestSpan));
         Assert.Equal(Local(2026, 12, 1, 11, 30), r[0].Start);          // overlap before the last fetch
         Assert.Equal(TelemetryParser.CeilToQuarterHour(DaylightOf(12, 1).End), r[0].End);   // to the end of the last block
-        Assert.Equal(DaylightOf(12, 2).Start, r[1].Start);              // 15+ hours of summer daylight: two chunks
-        Assert.Equal(DaylightOf(12, 2).Start + CoveragePlanner.MaxRequestSpan, r[2].Start);
+        Assert.Equal(QuarterHour.Floor(DaylightOf(12, 2).Start), r[1].Start);   // 15+ hours of summer daylight: two chunks
+        Assert.Equal(QuarterHour.Floor(DaylightOf(12, 2).Start) + CoveragePlanner.MaxRequestSpan, r[2].Start);
         Assert.Equal(TelemetryParser.CeilToQuarterHour(DaylightOf(12, 2).End), r[2].End);
-        Assert.Equal(DaylightOf(12, 3).Start, r[3].Start);
+        Assert.Equal(QuarterHour.Floor(DaylightOf(12, 3).Start), r[3].Start);
         Assert.Equal(now, r[3].End);
     }
 
@@ -292,7 +404,7 @@ public class CoveragePlannerTests
     public void Initial_backfill_days_reach_back_on_first_run()
     {
         var r = Planner(backfillDays: 2).Plan(Local(2026, 12, 3, 11), null);
-        Assert.Equal(DaylightOf(12, 1).Start, r[0].Start);
+        Assert.Equal(QuarterHour.Floor(DaylightOf(12, 1).Start), r[0].Start);
     }
 
     [Fact]

@@ -44,10 +44,41 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
     /// at 157°W) the solar date is a day out from the civil date. So the neighbouring dates' sun times are checked
     /// too, and each overlap is kept separately; the night between them is not included.
     /// </remarks>
-    public IReadOnlyList<TimeWindow> DaylightPeriods(DateOnly date)
+    public IReadOnlyList<TimeWindow> DaylightPeriods(DateOnly date) => Periods(date, TimeSpan.FromMinutes(location.DaylightPaddingMinutes));
+
+    /// <summary>Sunrise to sunset, unpadded, clipped to the local day (same rules as <see cref="DaylightPeriods"/>).</summary>
+    public IReadOnlyList<TimeWindow> SunUpPeriods(DateOnly date) => Periods(date, TimeSpan.Zero);
+
+    /// <summary>
+    /// The windows in which polls are scheduled on a date. Daylight-only: from the end of the first complete 15-minute
+    /// block after sunrise until sunset. There is nothing to fetch before then (the inverter reports nothing until it
+    /// wakes), and after sunset only the single final poll is needed (see <see cref="FinalPollAfter"/>). Otherwise the
+    /// whole day.
+    /// </summary>
+    public IReadOnlyList<TimeWindow> PollingWindows(DateOnly date, bool daylightOnly)
+    {
+        if (!daylightOnly) return [LocalDay(date)];
+        var dayStart = LocalMidnight(date);
+        var windows = new List<TimeWindow>();
+        foreach (var p in SunUpPeriods(date))
+        {
+            // A period clipped at local midnight is already in progress; only a real sunrise is delayed.
+            var start = p.Start > dayStart ? QuarterHour.Ceil(p.Start) + QuarterHour.Length : p.Start;
+            if (start < p.End) windows.Add(new TimeWindow(start, p.End));
+        }
+        return windows;
+    }
+
+    /// <summary>
+    /// When to make the final poll after a polling window that ended at sunset: once the last 15-minute block of the
+    /// padded daylight period (sunset plus padding) has finished, so that block is fetched complete.
+    /// </summary>
+    public DateTimeOffset FinalPollAfter(TimeWindow pollingWindow) =>
+        QuarterHour.Ceil(pollingWindow.End + TimeSpan.FromMinutes(location.DaylightPaddingMinutes));
+
+    private List<TimeWindow> Periods(DateOnly date, TimeSpan pad)
     {
         var day = LocalDay(date);
-        var pad = TimeSpan.FromMinutes(location.DaylightPaddingMinutes);
         var overlaps = new List<TimeWindow>();
         for (var offset = -1; offset <= 1; offset++)
         {
@@ -70,7 +101,4 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
         }
         return merged;
     }
-
-    /// <summary>The windows in which polls are scheduled on a date: the daylight periods, or the whole day.</summary>
-    public IReadOnlyList<TimeWindow> PollingWindows(DateOnly date, bool daylightOnly) => daylightOnly ? DaylightPeriods(date) : [LocalDay(date)];
 }
