@@ -674,14 +674,15 @@ There are two ways to update: the **easy way** uses only windows and mouse click
 **4. (Optional) Back up the current program.**
 1. In File Explorer, click in the address bar at the top, type `C:\Program Files\SolarEdgeUploader` and press
    **Enter**.
-2. If there's already a file named `SolarEdgeUploader - Copy` from an earlier update, delete it first (right-click →
+2. If there's already a backup copy from an earlier update (`SolarEdgeUploader - Copy`), delete it first (right-click →
    **Delete**, then **Continue** if asked), so the backup is always the version you're replacing now.
 3. **Right-click** `SolarEdgeUploader` (the one whose **Type** is *Application*; it's `SolarEdgeUploader.exe` if File
    Explorer shows file extensions) and choose **Copy** (Windows 11: the copy icon at the top of the menu).
 4. Right-click an empty part of the folder and choose **Paste**. If Windows says you need administrator permission,
    click **Continue**.
-5. A file named `SolarEdgeUploader - Copy` appears (`SolarEdgeUploader - Copy.exe` if File Explorer shows file
-   extensions). That's your backup.
+5. A new file named `SolarEdgeUploader - Copy` appears (`SolarEdgeUploader - Copy.exe` if File Explorer shows file
+   extensions; on Windows in another language, the word "Copy" is in that language). That's your backup, called
+   "the backup copy" below.
 
 **5. Unpack the new version over the old one.**
 1. Go back to **Downloads** in File Explorer.
@@ -706,7 +707,7 @@ The zip doesn't contain `uploader.json`, so your settings are never overwritten.
 **If the new version won't start:** stop the service (step 3), then:
 
 - **If you made the backup in step 4:** in `C:\Program Files\SolarEdgeUploader`, delete `SolarEdgeUploader` (the one
-  whose **Type** is *Application*) and rename `SolarEdgeUploader - Copy` to `SolarEdgeUploader` (if File Explorer shows
+  whose **Type** is *Application*) and rename the backup copy (`SolarEdgeUploader - Copy`) to `SolarEdgeUploader` (if File Explorer shows
   `.exe` on the end of the names, keep the `.exe`).
 - **If you skipped the backup:** don't delete anything. Download the zip of the version you had before from
   [Releases](../../releases) (each release has its own zip) and unpack it over the program folder exactly as in steps
