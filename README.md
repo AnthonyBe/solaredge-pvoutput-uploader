@@ -281,8 +281,12 @@ All the remaining steps are done in **PowerShell**, a command window built into 
 5. A blue (or black) window opens. Check that the title bar starts with **Administrator:**. If it doesn't, close
    the window and repeat from step 1.
 
-> Keep this window open for the rest of the install. If you close it, open it again the same way (as
-> administrator) and run step 11 below (the `cd` command) before carrying on.
+> Keep this window open for the rest of the install. If it gets closed, open it again the same way (as
+> administrator), then:
+> - if you hadn't finished step 9 (unzipping) yet, start again from **step 6**, because PowerShell forgets the file
+>   you picked;
+> - otherwise, run **steps 10 and 11** again (allow scripts, go into the program folder), because PowerShell forgets
+>   those too, then carry on where you were.
 
 6. **Copy the zip file's location.**
    1. Open **File Explorer** (the folder icon on the taskbar, or press **Windows key + E**).
