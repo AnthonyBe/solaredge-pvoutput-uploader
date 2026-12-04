@@ -282,7 +282,7 @@ All the remaining steps are done in **PowerShell**, a command window built into 
    the window and repeat from step 1.
 
 > Keep this window open for the rest of the install. If you close it, open it again the same way (as
-> administrator) and run step 10 below (the `cd` command) before carrying on.
+> administrator) and run step 11 below (the `cd` command) before carrying on.
 
 6. **Copy the zip file's location.**
    1. Open **File Explorer** (the folder icon on the taskbar, or press **Windows key + E**).
@@ -294,7 +294,7 @@ All the remaining steps are done in **PowerShell**, a command window built into 
 7. **Tell PowerShell which file to use.** Go back to the PowerShell window. Paste this line and press **Enter**:
 
    ```powershell
-   $zip = Get-Item (Read-Host 'Paste the zip file path').Trim('"')
+   $zip = Get-Item -LiteralPath (Read-Host 'Paste the zip file path').Trim('"')
    ```
 
    PowerShell asks *Paste the zip file path:*. Right-click in the window to paste the location you copied in step 6,
@@ -304,18 +304,26 @@ All the remaining steps are done in **PowerShell**, a command window built into 
    > The program is installed from exactly the file you pick here, so pick the one **you** downloaded from this
    > project's Releases page.
 
-8. **Unblock the file and unzip it into the program folder.** Windows marks downloaded files as "from the internet",
-   which stops the setup script from running, so unblock it first. Paste these lines and press **Enter**:
+8. **Check it's the right file.** Paste and press **Enter**:
 
    ```powershell
    $zip.FullName
-   Unblock-File $zip.FullName
-   Expand-Archive -Path $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
    ```
 
-   The first line prints the file's location: check it's the file in **your** Downloads folder.
+   It prints the file's location. Check that it's the file in **your** Downloads folder, with the version you
+   downloaded. If it isn't, repeat steps 6 and 7.
 
-9. **Allow the setup script to run in this window.** Windows blocks PowerShell scripts by default. This line allows
+9. **Unblock the file and unzip it into the program folder.** Windows marks downloaded files as "from the internet",
+   which stops the setup script from running, so unblock it first. Paste these lines and press **Enter**:
+
+   ```powershell
+   Unblock-File -LiteralPath $zip.FullName
+   Expand-Archive -LiteralPath $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
+   ```
+
+   Nothing is printed if it worked.
+
+10. **Allow the setup script to run in this window.** Windows blocks PowerShell scripts by default. This line allows
    them **only in this PowerShell window, until you close it**, and changes nothing else on your PC. Paste and press
    **Enter**:
 
@@ -323,7 +331,7 @@ All the remaining steps are done in **PowerShell**, a command window built into 
    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
    ```
 
-10. **Go into the program folder.** Paste and press **Enter**:
+11. **Go into the program folder.** Paste and press **Enter**:
 
    ```powershell
    cd 'C:\Program Files\SolarEdgeUploader'
@@ -331,7 +339,7 @@ All the remaining steps are done in **PowerShell**, a command window built into 
 
    The prompt now ends with `C:\Program Files\SolarEdgeUploader>`.
 
-11. **Check the files are there.** Paste and press **Enter**:
+12. **Check the files are there.** Paste and press **Enter**:
 
     ```powershell
     Get-ChildItem
@@ -639,20 +647,21 @@ Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't 
 
 1. Download the new `SolarEdgeUploader-vX.Y.Z-win-x64.zip` from [Releases](../../releases) (Part 4).
 2. Open **PowerShell as administrator** (Part 5, steps 1–5).
-3. Pick the new zip file the same way as in Part 5, steps 6 and 7 (**Copy as path**, then the `$zip = …` line).
-4. Paste these lines one at a time, pressing **Enter** after each:
+3. Pick the new zip file the same way as in Part 5, steps 6–8 (**Copy as path**, the `$zip = …` line, and checking
+   `$zip.FullName` shows the new version in **your** Downloads folder).
+4. Paste these lines one at a time, pressing **Enter** after each. If any line shows red error text, stop and go to
+   **If the update fails** below.
 
    ```powershell
-   $zip.FullName
    Stop-Service SolarEdgeUploader
-   Unblock-File $zip.FullName
-   Expand-Archive -Path $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
+   Copy-Item -LiteralPath 'C:\Program Files\SolarEdgeUploader\SolarEdgeUploader.exe' -Destination 'C:\Program Files\SolarEdgeUploader\SolarEdgeUploader.exe.previous' -Force
+   Unblock-File -LiteralPath $zip.FullName
+   Expand-Archive -LiteralPath $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
    Start-Service SolarEdgeUploader
    ```
 
-   The first line prints the file's location: check it's the new version, in **your** Downloads folder.
-
-   This overwrites the program files. Your `uploader.json` isn't in the zip, so it's never overwritten.
+   The second line keeps a copy of the old program as `SolarEdgeUploader.exe.previous`, in case you need to go back.
+   The zip doesn't contain `uploader.json`, so your settings are never overwritten.
 
 5. Check the new version is running:
 
@@ -664,6 +673,18 @@ Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't 
 
 Read the release notes (or `CHANGELOG.md`) for anything you need to change in `uploader.json`. Usually there's
 nothing.
+
+**If the update fails** (red text in step 4, or the service won't start), put the old program back. Paste these one
+at a time:
+
+```powershell
+Stop-Service SolarEdgeUploader -ErrorAction SilentlyContinue
+Copy-Item -LiteralPath 'C:\Program Files\SolarEdgeUploader\SolarEdgeUploader.exe.previous' -Destination 'C:\Program Files\SolarEdgeUploader\SolarEdgeUploader.exe' -Force
+Start-Service SolarEdgeUploader
+Get-Service SolarEdgeUploader
+```
+
+**Status** should say **Running** again. Then open an issue on this repository with the error text.
 
 ---
 
@@ -696,7 +717,7 @@ nothing.
 
 | What you see | What it means / what to do |
 |---|---|
-| `…cannot be loaded because running scripts is disabled on this system` | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` in the same window (Part 5, step 9), then try again. |
+| `…cannot be loaded because running scripts is disabled on this system` | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` in the same window (Part 5, step 10), then try again. |
 | `…is not digitally signed` or `…cannot be loaded. The file … is not digitally signed` | The files are still marked as downloaded. Run `Get-ChildItem 'C:\Program Files\SolarEdgeUploader' \| Unblock-File`, then try again. |
 | `The term '.\SolarEdgeUploader.exe' is not recognized` | PowerShell isn't in the program folder. Run `cd 'C:\Program Files\SolarEdgeUploader'` first. |
 | Notepad says *Access is denied* or *You don't have permission* when saving | Notepad wasn't opened from an **administrator** PowerShell. Close it and run `notepad .\uploader.json` from the administrator window. |
