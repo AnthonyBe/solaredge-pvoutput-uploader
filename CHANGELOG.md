@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+- README: Part 8 (`authorize`) now explains up front that the automatic hand-back often doesn't finish, why
+  (SolarEdge doesn't return the OAuth `state` value), and links to the manual `--code`/`--site` finish.
+- README: an easy way to update, using only the Services window and File Explorer (stop the service, optionally back
+  up the exe, extract the zip over the program folder, start the service). The PowerShell way is still there.
+- README: removed the screenshot placeholders.
+
 ## 0.1.4 — 2026-12-04
 
 ### Fewer wasted credits on the Free tier

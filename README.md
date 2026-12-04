@@ -190,8 +190,6 @@ think of them as the username and password for this program.
 5. Submit the profile. Your developer account is now on the **Free** plan (2,000 credits a month). You don't need a
    credit card.
 
-<!-- 📷 SCREENSHOT: developer account profile form (Company Name / Industry type / Expected usage) -->
-
 #### 2b. Create the application
 
 1. In the developer console, click **Create Application**.
@@ -201,12 +199,8 @@ think of them as the username and password for this program.
    - **Service:** **Monitoring API**.
    - Click **Next**.
 
-<!-- 📷 SCREENSHOT: Create Application – step 1 (Name, Description, Service = Monitoring API) -->
-
 3. **Step 2 (access type).** Choose **Site Access**.
    - Don't choose *Fleet Access*. It's for installers, and it won't be available on a homeowner account anyway.
-
-<!-- 📷 SCREENSHOT: Create Application – step 2, Site Access selected -->
 
 4. Still in step 2, fill in the **OAuth** settings **exactly** as below. Copy and paste them so there are no typos.
 
@@ -220,22 +214,16 @@ think of them as the username and password for this program.
    > The Redirect URI must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
    > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
 
-<!-- 📷 SCREENSHOT: Create Application – OAuth settings (Origin URL, Redirect URI, Returned URL empty, Scopes) -->
-
 5. Click **Next** / **Create**.
 6. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
    - Copy **both** into your Notepad window straight away.
    - ⚠️ **The Client Secret is only shown once.** If you lose it, you'll have to generate a new one in the console.
    - Keep the Client Secret private, like a password.
 
-<!-- 📷 SCREENSHOT: Create Application – step 3, Client ID and Client Secret (blur the secret!) -->
-
 7. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
    (the one showing *credits used of 2,000*). It shows the dates the current cycle covers, for example
    `1 Dec – 31 Dec` or `17 Nov – 16 Dec`. Write down the **day of the month it starts on** (`1` or `17` in those
    examples). The program needs it to know when SolarEdge resets your credits.
-
-<!-- 📷 SCREENSHOT: developer console dashboard, Credit cycle panel with its dates -->
 
 You should now also have: **Client ID**, **Client Secret** and **credit cycle start day**.
 
@@ -467,6 +455,17 @@ The program reads its settings from a file called `uploader.json`. You'll make i
 
 This is the one-time approval explained in [Why setup includes a "developer account"](#why-setup-includes-a-developer-account-and-a-sign-in-step).
 
+> **This step often doesn't finish by itself. That's expected, and there's a manual way to finish it**
+> (see [If step 6 didn't happen](#if-step-6-didnt-happen) below, which takes about a minute).
+>
+> **Why it happens:** after you click **Approve**, SolarEdge sends your browser back to this program with a one-time
+> code. Normal sign-in systems also send back a random "state" value that the program created, so the program can
+> check the code really belongs to the sign-in it started. SolarEdge's sign-in has a bug: it **doesn't send the state
+> back**. Version 0.1.2 and later accept a code without one, but the hand-over between the browser and the program can
+> still fail: for example, if the browser shows *"This site can't be reached"*, if you approved on a different device
+> (a phone or another PC), or if something else on the PC is using port 8765. In those cases the code is still in
+> the browser's address bar, and you can give it to the program yourself.
+
 1. In PowerShell, paste and press **Enter**:
 
    ```powershell
@@ -488,8 +487,10 @@ This is the one-time approval explained in [Why setup includes a "developer acco
    Next: run 'SolarEdgeUploader.exe test', then install the service.
    ```
 
-**If step 6 didn't happen** (for example the browser says *"This site can't be reached"*, or PowerShell says it
-timed out), do this instead:
+#### If step 6 didn't happen
+
+For example, the browser says *"This site can't be reached"* or shows an error, or PowerShell says it timed out or
+is still waiting. Do this instead:
 
 1. Look at the browser's **address bar**. It looks like
    `http://localhost:8765/callback?code=AbC123…&site_id=1234567`.
@@ -648,6 +649,63 @@ If the PC does sleep or restart, the program catches up when it's back.
 ## Updating to a new version
 
 Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't need to repeat Parts 1–3, 6, 8 or 11.
+There are two ways to update: the **easy way** uses only windows and mouse clicks; the
+[PowerShell way](#updating-with-powershell) does the same with commands.
+
+### The easy way
+
+**1. Download the new version.** Download the new `SolarEdgeUploader-vX.Y.Z-win-x64.zip` from
+[Releases](../../releases) (Part 4).
+
+**2. Unblock the download.**
+1. Open **File Explorer** (**Windows key + E**) and click **Downloads**.
+2. **Right-click** the new zip and choose **Properties**.
+3. At the bottom of the **General** tab, if there's a **Security** line saying *"This file came from another
+   computer…"*, tick **Unblock**. (If there's no such line, skip this.)
+4. Click **OK**.
+
+**3. Stop the service.**
+1. Press **Windows key + R**, type `services.msc` and press **Enter**. The **Services** window opens. (If Windows asks
+   for permission, click **Yes**.)
+2. Scroll down the list (it's in alphabetical order) to **SolarEdgeUploader** and click it once.
+3. Click **Stop** on the left (or right-click it and choose **Stop**).
+4. Wait until its **Status** column is empty (no longer *Running*). Leave the Services window open.
+
+**4. (Optional) Back up the current program.**
+1. In File Explorer, click in the address bar at the top, type `C:\Program Files\SolarEdgeUploader` and press
+   **Enter**.
+2. **Right-click** `SolarEdgeUploader.exe` and choose **Copy** (Windows 11: the copy icon at the top of the menu).
+3. Right-click an empty part of the folder and choose **Paste**. If Windows says you need administrator permission,
+   click **Continue**.
+4. A file named `SolarEdgeUploader - Copy` appears (`SolarEdgeUploader - Copy.exe` if File Explorer shows file
+   extensions). That's your backup.
+
+**5. Unpack the new version over the old one.**
+1. Go back to **Downloads** in File Explorer.
+2. **Right-click** the new zip and choose **Extract All…**.
+3. In the box that opens, replace the folder shown with exactly `C:\Program Files\SolarEdgeUploader` (you can
+   click **Browse…** and pick it instead).
+4. Untick **Show extracted files when complete** if you like, then click **Extract**.
+5. If Windows says you need administrator permission, click **Continue**.
+6. When it asks about files that already exist, choose **Replace the files in the destination**.
+
+The zip doesn't contain `uploader.json`, so your settings are never overwritten.
+
+**6. Start the service.**
+1. Go back to the **Services** window and click **SolarEdgeUploader**.
+2. Click **Start** on the left.
+3. Its **Status** should change to **Running**.
+
+**7. Check the new version is running.** Open the newest log file in
+`C:\ProgramData\SolarEdgeUploader\logs` using the command in [Part 12, step 3](#part-12-check-its-working)
+(from an administrator PowerShell). The newest `started` line shows the version number.
+
+**If the new version won't start:** stop the service (step 3). Then in `C:\Program Files\SolarEdgeUploader`, delete
+`SolarEdgeUploader` (the one whose **Type** is *Application*) and rename `SolarEdgeUploader - Copy` to `SolarEdgeUploader` (if File Explorer shows `.exe` on
+the end of the names, keep the `.exe`). Start the service again (step 6). Then open an issue on this repository with
+the last lines of the log.
+
+### Updating with PowerShell
 
 1. Download the new `SolarEdgeUploader-vX.Y.Z-win-x64.zip` from [Releases](../../releases) (Part 4).
 2. Open **PowerShell as administrator** (Part 5, steps 1–5).
@@ -728,7 +786,7 @@ Get-Service SolarEdgeUploader
 | `validate` shows *Configuration errors* | Each line explains the problem. A *JSON* error means a missing or extra quote, comma or brace: compare carefully with the sample in Part 6. |
 | `validate`: *"PvOutput.StatusIntervalMinutes must be 5 or 15"* | Set your PVOutput Status Interval to 5 (Part 1, step 7), and `StatusIntervalMinutes` to the same value. |
 | `authorize`: *"Couldn't restrict … to Administrators and SYSTEM"* | PowerShell isn't running as administrator. Close it and reopen it **as administrator** (Part 5). |
-| `authorize`: the browser shows *"This site can't be reached"* at `localhost:8765` after approving | Follow **"If step 6 didn't happen"** under Part 8. |
+| `authorize`: the browser shows *"This site can't be reached"* or an error at `localhost:8765` after approving | Common and expected (see the note in Part 8). Follow [If step 6 didn't happen](#if-step-6-didnt-happen). |
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
 | SolarEdge sign-in says your login can't approve, or you can't see your site | You're not the site **owner**. See the note in [Before you start](#before-you-start-what-you-need). |
 | SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The Redirect URI in your SolarEdge application and in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
