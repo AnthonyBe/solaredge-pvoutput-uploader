@@ -674,10 +674,13 @@ There are two ways to update: the **easy way** uses only windows and mouse click
 **4. (Optional) Back up the current program.**
 1. In File Explorer, click in the address bar at the top, type `C:\Program Files\SolarEdgeUploader` and press
    **Enter**.
-2. **Right-click** `SolarEdgeUploader.exe` and choose **Copy** (Windows 11: the copy icon at the top of the menu).
-3. Right-click an empty part of the folder and choose **Paste**. If Windows says you need administrator permission,
+2. If there's already a file named `SolarEdgeUploader - Copy` from an earlier update, delete it first (right-click →
+   **Delete**, then **Continue** if asked), so the backup is always the version you're replacing now.
+3. **Right-click** `SolarEdgeUploader` (the one whose **Type** is *Application*; it's `SolarEdgeUploader.exe` if File
+   Explorer shows file extensions) and choose **Copy** (Windows 11: the copy icon at the top of the menu).
+4. Right-click an empty part of the folder and choose **Paste**. If Windows says you need administrator permission,
    click **Continue**.
-4. A file named `SolarEdgeUploader - Copy` appears (`SolarEdgeUploader - Copy.exe` if File Explorer shows file
+5. A file named `SolarEdgeUploader - Copy` appears (`SolarEdgeUploader - Copy.exe` if File Explorer shows file
    extensions). That's your backup.
 
 **5. Unpack the new version over the old one.**
@@ -700,10 +703,16 @@ The zip doesn't contain `uploader.json`, so your settings are never overwritten.
 `C:\ProgramData\SolarEdgeUploader\logs` using the command in [Part 12, step 3](#part-12-check-its-working)
 (from an administrator PowerShell). The newest `started` line shows the version number.
 
-**If the new version won't start:** stop the service (step 3). Then in `C:\Program Files\SolarEdgeUploader`, delete
-`SolarEdgeUploader` (the one whose **Type** is *Application*) and rename `SolarEdgeUploader - Copy` to `SolarEdgeUploader` (if File Explorer shows `.exe` on
-the end of the names, keep the `.exe`). Start the service again (step 6). Then open an issue on this repository with
-the last lines of the log.
+**If the new version won't start:** stop the service (step 3), then:
+
+- **If you made the backup in step 4:** in `C:\Program Files\SolarEdgeUploader`, delete `SolarEdgeUploader` (the one
+  whose **Type** is *Application*) and rename `SolarEdgeUploader - Copy` to `SolarEdgeUploader` (if File Explorer shows
+  `.exe` on the end of the names, keep the `.exe`).
+- **If you skipped the backup:** don't delete anything. Download the zip of the version you had before from
+  [Releases](../../releases) (each release has its own zip) and unpack it over the program folder exactly as in steps
+  2 and 5.
+
+Start the service again (step 6), then open an issue on this repository with the last lines of the log.
 
 ### Updating with PowerShell
 
