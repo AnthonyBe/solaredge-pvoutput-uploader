@@ -29,8 +29,10 @@ public sealed class UploaderEngine(
     TimeProvider time,
     ILogger logger)
 {
-    public async Task<PollResult> PollAsync(CancellationToken ct)
+    /// <param name="maxCalls">Credits the planner allows this poll (what's left less the final-poll reserve); also capped by MaxCallsPerPoll.</param>
+    public async Task<PollResult> PollAsync(CancellationToken ct, int? maxCalls = null)
     {
+        var callCap = Math.Min(options.Budget.MaxCallsPerPoll, maxCalls ?? int.MaxValue);
         var now = time.GetUtcNow();
         ledger.Roll(days.LocalDate(now));
         var calls = 0;
@@ -46,7 +48,7 @@ public sealed class UploaderEngine(
 
         foreach (var (range, meters) in work)
         {
-            if (calls + 1 > options.Budget.MaxCallsPerPoll || ledger.Used + 1 > options.Budget.Limits.MonthlyCredits)
+            if (calls + 1 > callCap || ledger.Used + 1 > options.Budget.Limits.MonthlyCredits)
             {
                 ledger.RecordPoll(now);
                 logger.LogInformation("Made {Calls} SolarEdge calls this poll; the rest of the backlog is fetched on later polls", calls);

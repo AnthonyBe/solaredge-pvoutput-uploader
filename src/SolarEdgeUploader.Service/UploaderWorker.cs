@@ -83,9 +83,16 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             if (stoppingToken.IsCancellationRequested) break;
             if (plan.BudgetExhausted) continue;   // re-plan: the cycle has rolled over
 
+            // Re-plan on waking: credits, the cycle or the final-poll reserve may have changed while waiting. Only poll
+            // if the poll is still due now, and only spend what the planner allows.
+            var wokeAt = app.Time.GetUtcNow();
+            app.Ledger.Roll(app.Days.LocalDate(wokeAt));
+            var due = app.Planner.Plan(wokeAt, app.Ledger);
+            if (due.BudgetExhausted || due.NextPollUtc > wokeAt) continue;
+
             try
             {
-                var result = await app.Engine.PollAsync(stoppingToken);
+                var result = await app.Engine.PollAsync(stoppingToken, due.MaxCalls);
                 logger.LogInformation("Poll done: {Calls} SolarEdge calls, {Buckets} 15-minute values{More}",
                     result.Calls, result.Buckets, result.MoreToFetch ? " (more backlog to fetch)" : "");
             }

@@ -221,6 +221,59 @@ public class PollPlannerTests
     }
 
     [Fact]
+    public void The_first_poll_of_a_window_respects_the_final_poll_reserve()
+    {
+        var budget = new BudgetOptions { MonthlyCredits = 100, BudgetFraction = 1.0 };
+        var (planner, ledger, dir) = Make(budget);
+        using (dir)
+        {
+            var window = SydneyDays.PollingWindows(new DateOnly(2026, 12, 31), true).Single();
+            var night = Local(2026, 12, 31, 2);
+            ledger.RecordPoll(night - TimeSpan.FromHours(5));
+            ledger.RecordCall(99);                                   // 1 left, and it's the final poll's
+
+            var plan = planner.Plan(night, ledger);
+
+            Assert.Equal(SydneyDays.FinalPollAfter(window), plan.NextPollUtc);   // not the window start
+            Assert.Equal(1, plan.MaxCalls);
+        }
+    }
+
+    [Fact]
+    public void Regular_polls_may_spend_only_unreserved_credits()
+    {
+        var budget = new BudgetOptions { MonthlyCredits = 100, BudgetFraction = 1.0 };
+        var (planner, ledger, dir) = Make(budget);
+        using (dir)
+        {
+            var noon = Local(2026, 12, 30, 12);                      // two final polls still to come
+            ledger.RecordPoll(noon - TimeSpan.FromHours(3));
+            ledger.RecordCall(95);
+
+            Assert.Equal(3, planner.Plan(noon, ledger).MaxCalls);    // 5 left − 2 reserved
+        }
+    }
+
+    [Fact]
+    public void A_window_cut_at_midnight_gets_one_final_poll_after_the_real_sunset()
+    {
+        // Fairbanks in June: the sun sets after local midnight, so the polling window is cut at midnight and carries on.
+        var fairbanks = new DaylightWindows(new LocationOptions { Latitude = 64.84, Longitude = -147.72, DaylightPaddingMinutes = 30 },
+            TimeZoneInfo.FindSystemTimeZoneById("America/Anchorage"));
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 6, 1));
+        var planner = new PollPlanner(new BudgetOptions(), new SolarEdgeOptions(), fairbanks);
+
+        var day = new DateOnly(2026, 6, 20);
+        var evening = fairbanks.PollingWindows(day, true)[^1];
+        var morning = fairbanks.PollingWindows(day.AddDays(1), true)[0];
+        Assert.Equal(evening.End, morning.Start);                    // cut at midnight, same solar period
+
+        Assert.Equal(fairbanks.FinalPollAfter(morning), planner.FinalPollFor(evening));   // after the real sunset, ~00:30+
+        Assert.Equal(1, planner.FinalPollsBetween(evening.Start, morning.End + TimeSpan.FromMinutes(1)));   // reserved once
+    }
+
+    [Fact]
     public void A_final_poll_after_midnight_is_still_found_after_a_restart()
     {
         // Madrid in June with 3 hours' padding: sunset ~21:50, so the final poll is after midnight.

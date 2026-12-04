@@ -230,7 +230,14 @@ think of them as the username and password for this program.
 
 <!-- 📷 SCREENSHOT: Create Application – step 3, Client ID and Client Secret (blur the secret!) -->
 
-You should now also have: **Client ID** and **Client Secret**.
+7. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
+   (the one showing *credits used of 2,000*). It shows the dates the current cycle covers, for example
+   `1 Dec – 31 Dec` or `17 Nov – 16 Dec`. Write down the **day of the month it starts on** (`1` or `17` in those
+   examples). The program needs it to know when SolarEdge resets your credits.
+
+<!-- 📷 SCREENSHOT: developer console dashboard, Credit cycle panel with its dates -->
+
+You should now also have: **Client ID**, **Client Secret** and **credit cycle start day**.
 
 ### Part 3: Find your location and time zone
 
@@ -282,16 +289,20 @@ All the remaining steps are done in **PowerShell**, a command window built into 
    **Enter**:
 
    ```powershell
-   Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Unblock-File
+   Get-ChildItem 'C:\Users\*\Downloads\SolarEdgeUploader-*-win-x64.zip' | Unblock-File
    ```
 
    Nothing is printed if it worked.
+
+   > These commands look in the **Downloads** folder of every account on the PC, so they work even if Windows asked
+   > for a different (administrator) account's password when you opened PowerShell. If you saved the zip somewhere
+   > else, move it into your Downloads folder first.
 
 7. **Create the program folder and unzip into it.** If you've downloaded more than one version, this uses the
    newest. Paste and press **Enter**:
 
    ```powershell
-   $zip = Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
+   $zip = Get-ChildItem 'C:\Users\*\Downloads\SolarEdgeUploader-*-win-x64.zip' | Sort-Object LastWriteTime | Select-Object -Last 1
    Expand-Archive -Path $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
    ```
 
@@ -330,7 +341,16 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    Copy-Item .\uploader.sample.json .\uploader.json
    ```
 
-2. **Open it in Notepad.** Paste and press **Enter**:
+2. **Lock the file before you put your passwords in it.** This lets only administrators and Windows read it (Part 11
+   locks it again, along with everything else). Paste and press **Enter**:
+
+   ```powershell
+   icacls .\uploader.json /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F"
+   ```
+
+   You should see `Successfully processed 1 files; Failed processing 0 files`.
+
+3. **Open it in Notepad.** Paste and press **Enter**:
 
    ```powershell
    notepad .\uploader.json
@@ -339,7 +359,7 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    > Open it this way, from the administrator PowerShell window. If you open it from File Explorer instead, Notepad
    > won't be allowed to save it in `C:\Program Files`.
 
-3. Notepad shows this:
+4. Notepad shows this:
 
    ```json
    {
@@ -378,7 +398,7 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    }
    ```
 
-4. **Change only these values.** Replace what's between the quotes, or the number, and nothing else:
+5. **Change only these values.** Replace what's between the quotes, or the number, and nothing else:
 
    | Line | Replace with | Example |
    |---|---|---|
@@ -391,6 +411,7 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    | `"Latitude": -33.87` | your **latitude** (Part 3), a number without quotes, keep the minus sign if it has one | `"Latitude": -33.75` |
    | `"Longitude": 151.21` | your **longitude** (Part 3), a number without quotes | `"Longitude": 151.14` |
    | `"TimeZone": "Australia/Sydney"` | your **time zone name** (Part 3), inside the quotes | `"TimeZone": "Australia/Brisbane"` |
+   | `"BillingCycleDay": 1` | your **credit cycle start day** (Part 2, step 7), a number without quotes | `"BillingCycleDay": 17` |
 
    Leave everything else exactly as it is.
 
@@ -401,7 +422,7 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    - Don't add a comma after the last item in a `{ … }` block.
    - In the `DataDirectory` path, every backslash is doubled (`\\`). Leave that line alone.
 
-5. Save the file: in Notepad press **Ctrl+S**, then close Notepad.
+6. Save the file: in Notepad press **Ctrl+S**, then close Notepad.
 
 ### Part 7: Check your settings
 
@@ -613,8 +634,8 @@ Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't 
 
    ```powershell
    Stop-Service SolarEdgeUploader
-   Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Unblock-File
-   $zip = Get-ChildItem "$HOME\Downloads\SolarEdgeUploader-*-win-x64.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
+   Get-ChildItem 'C:\Users\*\Downloads\SolarEdgeUploader-*-win-x64.zip' | Unblock-File
+   $zip = Get-ChildItem 'C:\Users\*\Downloads\SolarEdgeUploader-*-win-x64.zip' | Sort-Object LastWriteTime | Select-Object -Last 1
    Expand-Archive -Path $zip.FullName -DestinationPath 'C:\Program Files\SolarEdgeUploader' -Force
    Start-Service SolarEdgeUploader
    ```
