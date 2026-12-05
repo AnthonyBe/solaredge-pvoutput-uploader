@@ -9,6 +9,8 @@ switched off its old (v1) Monitoring API and the "API key" that went with it. Th
 
 It's a single `SolarEdgeUploader.exe`, so there's nothing else to install (no .NET, no Java).
 
+<a href="https://www.buymeacoffee.com/AnthonyBe" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="28" width="119"></a>
+
 ---
 
 ## Contents
