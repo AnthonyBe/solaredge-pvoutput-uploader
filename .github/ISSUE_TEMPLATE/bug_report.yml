@@ -1,0 +1,142 @@
+name: Bug report or problem
+description: Something isn't working, during setup or once it's running.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please read the README's
+        [Support](https://github.com/AnthonyBe/solaredge-pvoutput-uploader#support) section first. This is a free
+        hobby project, so help is best effort and setup help is limited.
+
+        **Before you submit:**
+        - Check the README's [Troubleshooting](https://github.com/AnthonyBe/solaredge-pvoutput-uploader#troubleshooting)
+          table, and [search existing issues](https://github.com/AnthonyBe/solaredge-pvoutput-uploader/issues?q=is%3Aissue).
+        - **Never** post your `uploader.json`, `tokens.dat`, Client Secret, PVOutput API key or an authorisation code.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: What kind of problem is it?
+      options:
+        - Setup / install (one of the README's Parts 1–13)
+        - Running (it was working, or it's installed but data isn't arriving correctly)
+        - Updating to a new version
+        - README is wrong or unclear
+        - Something else
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown in the log's `started` line, or in the zip's file name (for example `0.1.4`).
+      placeholder: "0.1.4"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      description: Press Windows key + R and run `winver`. See the README's Supported Windows versions.
+      options:
+        - Windows 11
+        - Windows 10 Home / Pro
+        - Windows 10 Enterprise / IoT LTSC
+        - Windows Server
+        - Windows on Arm
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tier
+    attributes:
+      label: SolarEdge API plan
+      description: Shown in the SolarEdge developer console, and in the `Tier:` line of `SolarEdgeUploader.exe status`.
+      options:
+        - Free
+        - Business Starter
+        - Business Growth
+        - Business Pro
+        - Custom / not sure
+    validations:
+      required: true
+
+  - type: input
+    id: setup-step
+    attributes:
+      label: Setup step (setup problems only)
+      description: Which README Part and step you were on, for example "Part 8, step 6".
+      placeholder: "Part 8, step 6"
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Include when it started (date and time).
+      placeholder: |
+        Since about 2 pm on 6 December, nothing new has appeared on PVOutput, but the service still shows Running.
+    validations:
+      required: true
+
+  - type: textarea
+    id: error-text
+    attributes:
+      label: Exact error text or command output
+      description: |
+        Copy and paste any red text, error message or command output **as text** (not a screenshot). For setup
+        problems, include the command you ran and everything it printed.
+      render: text
+
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `status` (running problems)
+      description: |
+        In an administrator PowerShell, run
+        `cd 'C:\Program Files\SolarEdgeUploader'; .\SolarEdgeUploader.exe status` and paste the output.
+      render: text
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log file for the day of the problem (running problems)
+      description: |
+        **Attach the whole log file** for the day the problem happened, and for the day before if it started early
+        in the morning. To attach it, drag the file into this box. See the README's
+        [Support](https://github.com/AnthonyBe/solaredge-pvoutput-uploader#support) section for how to copy it out
+        of the locked data folder.
+
+        The log contains your SolarEdge site ID, PVOutput system ID and energy readings, but no API keys, secrets or
+        tokens. Have a quick look before attaching it anyway.
+      placeholder: Drag uploader-YYYY-MM-DD.log here.
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Settings you've changed (optional)
+      description: |
+        List any settings in `uploader.json` you changed from the sample, **with the secrets removed**. For example:
+        `StatusIntervalMinutes: 15, UploadConsumption: true, DaylightPaddingMinutes: 45`. Don't paste the whole
+        file.
+      render: text
+
+  - type: textarea
+    id: other-uploaders
+    attributes:
+      label: Anything else sending data to the same PVOutput system? (optional)
+      description: For example a Tesla Powerwall uploader, a weather device, or a home-automation integration.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I've read the Troubleshooting table and searched existing issues.
+          required: true
+        - label: I haven't included any API keys, secrets, tokens or authorisation codes.
+          required: true

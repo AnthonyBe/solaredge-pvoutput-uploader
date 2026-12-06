@@ -21,6 +21,7 @@ It's a single `SolarEdgeUploader.exe`, so there's nothing else to install (no .N
 - [Updating to a new version](#updating-to-a-new-version)
 - [Uninstalling](#uninstalling)
 - [Troubleshooting](#troubleshooting)
+- [Support](#support)
 - [Reference](#reference): settings, credit maths, commands, logs, moving the data folder, building
 
 ---
@@ -127,12 +128,30 @@ Check every item before starting. Each one is needed.
 
 | ✔ | What | Why |
 |---|---|---|
-| ☐ | A **Windows 10 or Windows 11 PC (64-bit)** that stays on all day | The program runs on it. If the PC sleeps or is turned off, uploads pause and catch up later. |
+| ☐ | A **64-bit Windows 11 PC** (or one of the other versions under [Supported Windows versions](#supported-windows-versions)) that stays on all day | The program runs on it. If the PC sleeps or is turned off, uploads pause and catch up later. |
 | ☐ | An **administrator account** on that PC (one that can approve "Do you want to allow this app to make changes?" prompts) | Installing a service and locking down files needs administrator rights. |
 | ☐ | Your **mySolarEdge login** (the email and password you use in the mySolarEdge app or at monitoring.solaredge.com), and you must be the **site owner** | Only the site owner can approve API access. See the note below. |
 | ☐ | A **PVOutput.org account** with your solar system already set up | This is where the data goes. |
 | ☐ | About **30–45 minutes** | Most of it is one-time setup on two websites. |
 | ☐ | Ideally, do it **during daylight** | So you can see real data in the test steps. |
+
+### Supported Windows versions
+
+The program is built on Microsoft .NET 10 for 64-bit Intel/AMD (x64) Windows. What it runs on follows
+[.NET 10's supported operating systems](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md):
+
+| Windows | Supported? |
+|---|---|
+| **Windows 11**, 64-bit, any version Microsoft still supports | ✅ Yes. Recommended. |
+| **Windows Server 2016, 2019, 2022 and 2025** (with Desktop Experience) | ✅ Yes. The automated build and tests run on Windows Server. |
+| **Windows 10 Enterprise LTSC 2019 / 2021**, **IoT Enterprise LTSC** | ✅ Yes. .NET 10 supports these long-term editions. |
+| **Windows 10 Home / Pro (22H2)** | ⚠️ Should work, but isn't supported. Microsoft ended support for these editions in October 2025, and .NET 10 doesn't officially support them. Problems that only happen on them may not be fixed. Upgrading to Windows 11 is recommended. |
+| **Windows on Arm** (for example Snapdragon laptops) | ⚠️ Not tested. Windows 11 on Arm can run x64 programs through emulation, so it may work. |
+| **32-bit Windows**, **Windows 8.1 or older** | ❌ No. |
+
+To check your version: press **Windows key + R**, type `winver` and press **Enter**. To check it's 64-bit: open
+**Settings → System → About** and look at **System type**, which should say *64-bit operating system, x64-based
+processor*.
 
 > **Are you the site owner?** Sign in at [monitoring.solaredge.com](https://monitoring.solaredge.com) and look at the
 > top bar. If you see only a **Sites** tab, that's normal for a homeowner. You still need to be the site's
@@ -721,7 +740,7 @@ The zip doesn't contain `uploader.json`, so your settings are never overwritten.
   [Releases](../../releases) (each release has its own zip) and unpack it over the program folder exactly as in steps
   2 and 5.
 
-Start the service again (step 6), then open an issue on this repository with the last lines of the log.
+Start the service again (step 6), then report it (see [Support](#support)).
 
 ### Updating with PowerShell
 
@@ -764,7 +783,7 @@ Start-Service SolarEdgeUploader
 Get-Service SolarEdgeUploader
 ```
 
-**Status** should say **Running** again. Then open an issue on this repository with the error text.
+**Status** should say **Running** again. Then report it, with the error text (see [Support](#support)).
 
 ---
 
@@ -818,8 +837,81 @@ Get-Service SolarEdgeUploader
 | PVOutput is 15–30 minutes behind the SolarEdge app | Normal: SolarEdge provides data in 15-minute blocks, and each block is uploaded at the first poll after it ends. It's at most 15 minutes when polls land on block boundaries. |
 | Log: *"monthly credit limit reached"* | Something else is also using your SolarEdge credits, or the plan changed. Polling resumes when the credit cycle resets. Lower `BudgetFraction` if you use the API for other things. |
 
-Still stuck? Open an issue on this repository with the last 50 lines of the log (**remove** any API keys or
-secrets first).
+Still stuck? See [Support](#support).
+
+---
+
+## Support
+
+### Where to ask
+
+All support goes through this repository's **[Issues](../../issues/new/choose)**: problems, questions and
+suggestions. Please don't use email, social media or PVOutput's forums for it, so that answers stay in one place where
+the next person can find them.
+
+1. **Search first.** Someone may already have reported the same thing:
+   [existing issues](../../issues?q=is%3Aissue), including closed ones.
+2. **Use the bug report form** for anything that isn't working. It asks for what's needed to look into it.
+3. **One problem per issue.**
+
+### What to expect
+
+This is a free tool, written and maintained in spare time. It comes with no warranty (see the [licence](LICENSE)),
+and there's no guaranteed response time.
+
+- **Setup and install:** only limited help, if any, can be given. The [install guide](#install-step-by-step) is
+  written to be followed step by step without help, and the [Troubleshooting](#troubleshooting) table covers the
+  common problems. Please work through both first. If a step in the guide is wrong, unclear or missing something,
+  that *is* worth reporting: fixing the guide helps everyone.
+- **Bugs in how it runs** (data missing or wrong on PVOutput, credits used faster than expected, the service stopping)
+  are the most useful reports. They get looked at as time allows.
+- **Not covered:** your PC, network or Windows setup; your SolarEdge or PVOutput account (sign-in, site ownership,
+  API access); outages or changes on SolarEdge's or PVOutput's side. For those, contact the installer, SolarEdge or
+  PVOutput. This project isn't affiliated with either company.
+
+### Reporting a problem with how it runs: include the log
+
+For anything that goes wrong once it's running, **attach the log file for the day of the problem**. Include the day
+before too if the problem started early in the morning or overnight. Without the log, it's usually impossible to tell
+what happened.
+
+The logs are in `C:\ProgramData\SolarEdgeUploader\logs`, one file per day, named `uploader-YYYY-MM-DD.log`. They're
+kept for 30 days. (If you changed `DataDirectory` or set `LogDirectory` in `uploader.json`, they're in
+`<DataDirectory>\logs` or `<LogDirectory>` instead: use that path in the command below.) The folder is locked to
+administrators (Part 11), so copy the file out with PowerShell instead of File Explorer:
+
+1. Open **PowerShell as administrator** (Part 5, steps 1–5).
+2. Paste this, change the date to the day of the problem, and press **Enter**:
+
+   ```powershell
+   Copy-Item 'C:\ProgramData\SolarEdgeUploader\logs\uploader-2026-12-06.log' 'C:\Users\Public\Desktop\'
+   ```
+
+3. The file appears on the desktop. It's copied to the shared desktop, so it shows up whichever account you're signed
+   in with, and other accounts on the PC can see it too. That's fine for a log, which holds nothing secret (see
+   below). Drag it into the bug report's log box, then delete the copy from the desktop, even if you end up not
+   submitting the report.
+
+Also paste the output of `.\SolarEdgeUploader.exe status` (run in `C:\Program Files\SolarEdgeUploader`, Part 12,
+step 2; add `--config <file>` if you installed the service with `-ConfigPath`), and say which version you're running.
+
+**What the log contains:** your SolarEdge site ID, your PVOutput system ID, and your production readings. It
+**doesn't** contain your PVOutput API key, your SolarEdge Client Secret or your access tokens. Have a quick look
+before attaching it anyway.
+
+**Never post** your `uploader.json`, `tokens.dat`, Client Secret, PVOutput API key or an authorisation `code`, in an
+issue or anywhere else. If you post one by mistake, treat it as exposed, even if you remove it quickly:
+
+1. **Replace it.** Generate a new Client Secret in the SolarEdge developer console, or a new API key in PVOutput's
+   settings. Put the new value in `uploader.json` (Part 6). If you set it with a `SOLAREDGE_UPLOADER_…` environment
+   variable instead, update that. Then run `Restart-Service SolarEdgeUploader`, and check with
+   `.\SolarEdgeUploader.exe test` that it works. If the log or `test` says the SolarEdge authorisation needs
+   renewing, run `authorize` again (Part 8). If you posted `tokens.dat` or an authorisation `code`, always replace the
+   Client Secret **and** run `authorize` again. (If you installed the service with `-ConfigPath`, add
+   `--config <file>` to `test` and `authorize`.)
+2. **Remove it from the issue.** Edit the issue or comment to delete it. GitHub keeps the old text in the **edited**
+   history, so also open that history (click **edited** next to the date), select the revision that shows the secret,
+   and choose **Delete revision from history**. If you can't, ask in the issue for it to be removed.
 
 ---
 
