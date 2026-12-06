@@ -3,3 +3,5 @@
 > **Already running an older version?** See [Updating to a new version](https://github.com/AnthonyBe/solaredge-pvoutput-uploader#updating-to-a-new-version), and check [CHANGELOG.md](https://github.com/AnthonyBe/solaredge-pvoutput-uploader/blob/main/CHANGELOG.md) for anything to change in `uploader.json`.
 >
 > **Problems or questions?** Read [Support](https://github.com/AnthonyBe/solaredge-pvoutput-uploader#support), then open an [issue](https://github.com/AnthonyBe/solaredge-pvoutput-uploader/issues/new/choose) with the log file for the day.
+>
+> <a href="https://www.buymeacoffee.com/AnthonyBe" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="28" width="119"></a>
