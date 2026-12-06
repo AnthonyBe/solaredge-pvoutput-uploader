@@ -41,10 +41,13 @@ body:
     id: windows
     attributes:
       label: Windows version
+      description: Press Windows key + R and run `winver`. See the README's Supported Windows versions.
       options:
         - Windows 11
-        - Windows 10
+        - Windows 10 Home / Pro
+        - Windows 10 Enterprise / IoT LTSC
         - Windows Server
+        - Windows on Arm
         - Other
     validations:
       required: true

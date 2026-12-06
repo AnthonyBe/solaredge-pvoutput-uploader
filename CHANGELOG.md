@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Documentation
+- README: Supported Windows versions (Windows 11 x64 recommended; Windows Server 2016+ and Windows 10 LTSC editions
+  supported; Windows 10 Home/Pro should work but isn't supported; Arm untested; 32-bit not supported), following
+  .NET 10's supported operating systems.
 - README: a Support section. All support goes through GitHub Issues; setup help is limited, because this is a free
   tool; problems with how it runs need the log file for the day, with steps to copy it out of the locked folder and a
   note on what the log does and doesn't contain.

@@ -128,12 +128,30 @@ Check every item before starting. Each one is needed.
 
 | ✔ | What | Why |
 |---|---|---|
-| ☐ | A **Windows 10 or Windows 11 PC (64-bit)** that stays on all day | The program runs on it. If the PC sleeps or is turned off, uploads pause and catch up later. |
+| ☐ | A **64-bit Windows 11 PC** (or one of the other versions under [Supported Windows versions](#supported-windows-versions)) that stays on all day | The program runs on it. If the PC sleeps or is turned off, uploads pause and catch up later. |
 | ☐ | An **administrator account** on that PC (one that can approve "Do you want to allow this app to make changes?" prompts) | Installing a service and locking down files needs administrator rights. |
 | ☐ | Your **mySolarEdge login** (the email and password you use in the mySolarEdge app or at monitoring.solaredge.com), and you must be the **site owner** | Only the site owner can approve API access. See the note below. |
 | ☐ | A **PVOutput.org account** with your solar system already set up | This is where the data goes. |
 | ☐ | About **30–45 minutes** | Most of it is one-time setup on two websites. |
 | ☐ | Ideally, do it **during daylight** | So you can see real data in the test steps. |
+
+### Supported Windows versions
+
+The program is built on Microsoft .NET 10 for 64-bit Intel/AMD (x64) Windows. What it runs on follows
+[.NET 10's supported operating systems](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md):
+
+| Windows | Supported? |
+|---|---|
+| **Windows 11**, 64-bit, any version Microsoft still supports | ✅ Yes. Recommended. |
+| **Windows Server 2016, 2019, 2022 and 2025** (with Desktop Experience) | ✅ Yes. The automated build and tests run on Windows Server. |
+| **Windows 10 Enterprise LTSC 2019 / 2021**, **IoT Enterprise LTSC** | ✅ Yes. .NET 10 supports these long-term editions. |
+| **Windows 10 Home / Pro (22H2)** | ⚠️ Should work, but isn't supported. Microsoft ended support for these editions in October 2025, and .NET 10 doesn't officially support them. Problems that only happen on them may not be fixed. Upgrading to Windows 11 is recommended. |
+| **Windows on Arm** (for example Snapdragon laptops) | ⚠️ Not tested. Windows 11 on Arm can run x64 programs through emulation, so it may work. |
+| **32-bit Windows**, **Windows 8.1 or older** | ❌ No. |
+
+To check your version: press **Windows key + R**, type `winver` and press **Enter**. To check it's 64-bit: open
+**Settings → System → About** and look at **System type**, which should say *64-bit operating system, x64-based
+processor*.
 
 > **Are you the site owner?** Sign in at [monitoring.solaredge.com](https://monitoring.solaredge.com) and look at the
 > top bar. If you see only a **Sites** tab, that's normal for a homeowner. You still need to be the site's
