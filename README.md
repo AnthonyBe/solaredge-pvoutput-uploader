@@ -876,8 +876,9 @@ before too if the problem started early in the morning or overnight. Without the
 what happened.
 
 The logs are in `C:\ProgramData\SolarEdgeUploader\logs`, one file per day, named `uploader-YYYY-MM-DD.log`. They're
-kept for 30 days. That folder is locked to administrators (Part 11), so copy the file out with PowerShell instead of
-File Explorer:
+kept for 30 days. (If you changed `DataDirectory` or set `LogDirectory` in `uploader.json`, they're in
+`<DataDirectory>\logs` or `<LogDirectory>` instead: use that path in the command below.) The folder is locked to
+administrators (Part 11), so copy the file out with PowerShell instead of File Explorer:
 
 1. Open **PowerShell as administrator** (Part 5, steps 1–5).
 2. Paste this, change the date to the day of the problem, and press **Enter**:
@@ -886,21 +887,29 @@ File Explorer:
    Copy-Item 'C:\ProgramData\SolarEdgeUploader\logs\uploader-2026-12-06.log' 'C:\Users\Public\Desktop\'
    ```
 
-3. The file appears on the desktop (it's copied to the shared desktop, so every account sees it). Drag it into the
-   bug report's log box, then delete the copy from the desktop.
+3. The file appears on the desktop. It's copied to the shared desktop, so it shows up whichever account you're signed
+   in with, and other accounts on the PC can see it too. That's fine for a log, which holds nothing secret (see
+   below). Drag it into the bug report's log box, then delete the copy from the desktop, even if you end up not
+   submitting the report.
 
 Also paste the output of `.\SolarEdgeUploader.exe status` (run in `C:\Program Files\SolarEdgeUploader`, Part 12,
-step 2), and say which version you're running.
+step 2; add `--config <file>` if you installed the service with `-ConfigPath`), and say which version you're running.
 
 **What the log contains:** your SolarEdge site ID, your PVOutput system ID, and your production readings. It
 **doesn't** contain your PVOutput API key, your SolarEdge Client Secret or your access tokens. Have a quick look
 before attaching it anyway.
 
 **Never post** your `uploader.json`, `tokens.dat`, Client Secret, PVOutput API key or an authorisation `code`, in an
-issue or anywhere else. If you post one by mistake, edit it out straight away and replace it: generate a new Client
-Secret in the SolarEdge developer console, or a new API key in PVOutput's settings. Then put the new value in
-`uploader.json` (Part 6) and run `Restart-Service SolarEdgeUploader`. If the log then says the SolarEdge authorisation
-needs renewing, run `authorize` again (Part 8).
+issue or anywhere else. If you post one by mistake, treat it as exposed, even if you remove it quickly:
+
+1. **Replace it.** Generate a new Client Secret in the SolarEdge developer console, or a new API key in PVOutput's
+   settings. Put the new value in `uploader.json` (Part 6). If you set it with a `SOLAREDGE_UPLOADER_…` environment
+   variable instead, update that. Then run `Restart-Service SolarEdgeUploader`, and check with
+   `.\SolarEdgeUploader.exe test` that it works. If the log or `test` says the SolarEdge authorisation needs
+   renewing, run `authorize` again (Part 8).
+2. **Remove it from the issue.** Edit the issue or comment to delete it. GitHub keeps the old text in the **edited**
+   history, so also open that history (click **edited** next to the date), select the revision that shows the secret,
+   and choose **Delete revision from history**. If you can't, ask in the issue for it to be removed.
 
 ---
 
