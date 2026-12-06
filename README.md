@@ -54,7 +54,8 @@ last time, for one credit.
 Before every poll, the program works out how many credits are left this month and how many hours of daylight are
 left. It then picks the poll interval that makes the credits last to the end of the month:
 
-- in a Sydney summer (long days), about every **15–16 minutes**
+- in a Sydney summer (long days), every **15–16 minutes**: 16 at the start of a credit cycle, usually settling at
+  15 within a few days
 - in winter (short days), every **15 minutes**, the shortest interval SolarEdge's 15-minute data allows
 
 It recalculates every time, so a catch-up after the PC was off just makes polls slightly less frequent for the rest
@@ -70,8 +71,10 @@ the limit has been reached, the program stops asking until the new month starts.
 
 ### Why the data looks the way it does on PVOutput
 
-- **Slightly behind real time.** Data arrives in chunks every 15–16 minutes, so the latest point on PVOutput is
-  usually 15–30 minutes old. That's the trade-off for staying within the Free plan.
+- **Slightly behind real time.** Polling starts on a 15-minute boundary, so at the 15-minute interval every poll
+  lands just as a block finishes. Each block reaches PVOutput a few seconds after it ends, and the latest point is
+  never more than 15 minutes old. On days when the interval is 16 minutes, polls drift off the block boundaries and
+  the latest point can be up to about 30 minutes old. That's the trade-off for staying within the Free plan.
 - **5-minute points from 15-minute data.** SolarEdge only provides 15-minute blocks, but most PVOutput systems use a
   5-minute status interval. Each block is written into its three 5-minute slots: the power is the block's average,
   and the day's energy total climbs smoothly through the block. Daily totals match the SolarEdge app (in testing,
@@ -629,7 +632,7 @@ Wait about 20 minutes (during daylight), then check:
    > PowerShell command above instead.
 
 4. **PVOutput.** Open your system's live (daily) graph on PVOutput. Today's generation should be there, up to
-   15–30 minutes ago.
+   15 minutes ago (up to 30 if the poll interval is 16 minutes).
 
 5. **SolarEdge credits.** In [developer.solaredge.com](https://developer.solaredge.com), the **Credit cycle** gauge
    should go up by about 4 an hour during the day and stay well under 2,000 for the month.
@@ -809,7 +812,7 @@ Get-Service SolarEdgeUploader
 | `install-service.ps1`: *"No SolarEdge authorisation yet"* | Do Part 8 first. |
 | Service shows **Stopped** shortly after starting | Look at the log (Part 12, step 3). *"No SolarEdge authorisation found"*: do Part 8, then `Start-Service SolarEdgeUploader`. |
 | Nothing new on PVOutput at night | Normal: no sun, no polls. The first poll is 15–30 minutes after sunrise. |
-| PVOutput is 15–30 minutes behind the SolarEdge app | Normal: data is collected in 15-minute blocks every 15–16 minutes. |
+| PVOutput is up to 15 minutes behind the SolarEdge app (up to 30 when polling every 16 minutes) | Normal: SolarEdge provides data in 15-minute blocks, and each block is uploaded at the first poll after it ends. |
 | Log: *"monthly credit limit reached"* | Something else is also using your SolarEdge credits, or the plan changed. Polling resumes when the credit cycle resets. Lower `BudgetFraction` if you use the API for other things. |
 
 Still stuck? Open an issue on this repository with the last 50 lines of the log (**remove** any API keys or
@@ -863,9 +866,12 @@ service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDir
 | Monthly allowance (Free) | 2,000 |
 | Planned (`BudgetFraction` 0.85) | 1,700 |
 | Final poll after sunset, 1 a day × 31 | 31 |
-| Left for polls: ~13.9 h a day (06:00 to sunset) × 31 days → one poll every ~15–16 minutes | ~1,669 |
+| Left for polls: ~13.9 h a day (06:00 to sunset) × 31 days → one poll every ~15.5 minutes, so 16 at first | ~1,669 |
 
-Winter days are shorter, so the same credits allow the 15-minute minimum. The program re-plans before every poll from
+The interval is rounded up to whole minutes, so polling every 16 minutes uses slightly fewer credits than the plan
+allows. The planner re-plans before every poll, so it usually drops to the 15-minute minimum within a few days and
+stays there. Winter days are shorter, so the same
+credits allow the 15-minute minimum from the start. The program re-plans before every poll from
 what's actually been used, so a catch-up after downtime just slows polling a little for the rest of the cycle.
 
 Token refreshes (every 2 hours while polling) don't use credits. If SolarEdge ever starts charging for them, set

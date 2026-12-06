@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Documentation
+- README: corrected how far behind PVOutput runs and how often the service polls, based on 0.1.4's first full day.
+  At the 15-minute interval, polls land on block boundaries, so each block is uploaded seconds after it ends (at
+  most 15 minutes behind, not 15–30). The interval can be 16 minutes at the start of a cycle and usually settles at
+  15 within a few days.
 - README: Part 8 (`authorize`) now explains up front that the automatic hand-back often doesn't finish, why
   (SolarEdge doesn't return the OAuth `state` value), and links to the manual `--code`/`--site` finish.
 - README: an easy way to update, using only the Services window and File Explorer (stop the service, optionally back
