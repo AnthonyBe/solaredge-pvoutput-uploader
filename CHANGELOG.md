@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Documentation
+- README: a Support section. All support goes through GitHub Issues; setup help is limited, because this is a free
+  tool; problems with how it runs need the log file for the day, with steps to copy it out of the locked folder and a
+  note on what the log does and doesn't contain.
+- A GitHub bug report form (version, Windows, tier, setup step, error text, `status` output, the day's log, and
+  checks that no secrets are included), with links to the install guide and the support policy.
 - README: corrected how far behind PVOutput runs and how often the service polls, based on 0.1.4's first full day.
   When the interval is 15 minutes from the 06:00 start, polls land on block boundaries, so each block is uploaded
   seconds after it ends (normally at most 15 minutes behind). With a 16-minute interval, a change during the day, or

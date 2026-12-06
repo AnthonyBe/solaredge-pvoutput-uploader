@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Install guide and troubleshooting
+    url: https://github.com/AnthonyBe/solaredge-pvoutput-uploader#install-step-by-step
+    about: Most setup problems are covered by the step-by-step install guide and the Troubleshooting table.
+  - name: Support policy
+    url: https://github.com/AnthonyBe/solaredge-pvoutput-uploader#support
+    about: What help is available, and what to include so a problem can be looked into.
