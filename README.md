@@ -906,7 +906,9 @@ issue or anywhere else. If you post one by mistake, treat it as exposed, even if
    settings. Put the new value in `uploader.json` (Part 6). If you set it with a `SOLAREDGE_UPLOADER_…` environment
    variable instead, update that. Then run `Restart-Service SolarEdgeUploader`, and check with
    `.\SolarEdgeUploader.exe test` that it works. If the log or `test` says the SolarEdge authorisation needs
-   renewing, run `authorize` again (Part 8).
+   renewing, run `authorize` again (Part 8). If you posted `tokens.dat` or an authorisation `code`, always replace the
+   Client Secret **and** run `authorize` again. (If you installed the service with `-ConfigPath`, add
+   `--config <file>` to `test` and `authorize`.)
 2. **Remove it from the issue.** Edit the issue or comment to delete it. GitHub keeps the old text in the **edited**
    history, so also open that history (click **edited** next to the date), select the revision that shows the secret,
    and choose **Delete revision from history**. If you can't, ask in the issue for it to be removed.
