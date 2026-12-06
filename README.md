@@ -671,11 +671,16 @@ Wait about 20 minutes (during daylight), then check:
       of daily outputs, or at the end of yesterday's live graph.
    3. They should agree to within **0.1 kWh**. The app only shows one decimal place, so a small difference is normal:
       21,091 Wh on PVOutput and 21.0 kWh in the app is a match.
-   4. A bigger difference is only expected while a catch-up is still running: after the PC was off for a long time,
-      or on the day you installed. The program fetches the whole day, from before sunrise, even if it started
-      later, so this should sort itself out within a poll or two. If a day is still out by more than about 0.2 kWh
-      once polling has caught up, see [Support](#support).
-   5. If you set `SolarEdge.InverterSerials` to upload only some of your inverters, PVOutput only gets their
+   4. A bigger difference is only expected while a catch-up is still running: after the PC was off, or on the day you
+      installed. The program fetches each whole day, from before sunrise, even if it started later. A short gap is
+      filled at the next poll. After a long outage, catching up can take several polls, because each poll makes at
+      most a few requests to stay within the credit limits. `status` shows how far it has got (*Generation up to*).
+      If a day is still out by more than about 0.2 kWh once that's caught up, see [Support](#support).
+   5. **Installed in the evening?** If the first start is more than about two hours after sunset, the install day is
+      too late for that day's final poll. By default the program starts from the *next* day, so the install day
+      never reaches PVOutput, and won't match. To include it, set `"InitialBackfillDays": 1` in the `Budget` section
+      of `uploader.json` before the first start. This only applies to the very first run.
+   6. If you set `SolarEdge.InverterSerials` to upload only some of your inverters, PVOutput only gets their
       production, while the app shows the whole site. Then the totals won't match, and that's expected.
 
 ### Part 13: Keep the PC awake
