@@ -49,11 +49,18 @@ jobs:
     permissions:
       contents: write   # attach the zip to the GitHub release
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/release-notes-header.md
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           name: SolarEdgeUploader-win-x64
 
+      # The header (install, updating and support links for testers) goes first; GitHub's generated notes follow it.
       - uses: softprops/action-gh-release@v3
         with:
           files: SolarEdgeUploader-*-win-x64.zip
+          body_path: .github/release-notes-header.md
           generate_release_notes: true
