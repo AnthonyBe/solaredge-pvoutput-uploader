@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Build
+- Every GitHub release now starts with links to the install guide, updating steps and support
+  (`.github/release-notes-header.md`), before GitHub's generated list of changes.
+
 ### Documentation
 - README: compare each day's total with the SolarEdge app's Solar Production (Part 12, step 6, plus a
   troubleshooting row). The app shows one decimal place, so totals rarely match exactly but should agree to within
