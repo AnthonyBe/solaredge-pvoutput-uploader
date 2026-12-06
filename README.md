@@ -458,7 +458,9 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    > hours after sunset, also change `"InitialBackfillDays": 0` to `"InitialBackfillDays": 1`. Otherwise today is too
    > late for today's last poll and the program starts from tomorrow, so today's production never reaches PVOutput.
    > It only takes effect if it's set before the program's first poll. If you've already started it tonight and the
-   > log says it's waiting for daylight, you can still change it now and run `Restart-Service SolarEdgeUploader`.
+   > log says it's waiting for daylight, you can still change it now. Then restart it: in the Part 10 dry run, press
+   > **Ctrl+C** and run `.\SolarEdgeUploader.exe` again; once installed as a service (Part 11), run
+   > `Restart-Service SolarEdgeUploader`.
    > Once the first poll has run, changing it does nothing.
 
    **Rules for this file. Breaking one stops the program starting:**
