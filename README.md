@@ -452,7 +452,13 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    | `"TimeZone": "Australia/Sydney"` | your **time zone name** (Part 3), inside the quotes | `"TimeZone": "Australia/Brisbane"` |
    | `"BillingCycleDay": 1` | your **credit cycle start day** (Part 2, step 7), a number without quotes | `"BillingCycleDay": 17` |
 
-   Leave everything else exactly as it is.
+   Leave everything else exactly as it is, with one exception:
+
+   > **Installing in the evening?** If you'll first start the program (in Part 10 or Part 11) more than about two
+   > hours after sunset, also change `"InitialBackfillDays": 0` to `"InitialBackfillDays": 1`. Otherwise today is too
+   > late for today's last poll and the program starts from tomorrow, so today's production never reaches PVOutput.
+   > This must be set before the first start: it only affects the very first run, and changing it later does
+   > nothing.
 
    **Rules for this file. Breaking one stops the program starting:**
    - Keep every `"` quote, `:` colon, `,` comma, `{` and `}` exactly where they are.
@@ -675,11 +681,12 @@ Wait about 20 minutes (during daylight), then check:
       installed. The program fetches each whole day, from before sunrise, even if it started later. A short gap is
       filled at the next poll. After a long outage, catching up can take several polls, because each poll makes at
       most a few requests to stay within the credit limits. `status` shows how far it has got (*Generation up to*).
-      If a day is still out by more than about 0.2 kWh once that's caught up, see [Support](#support).
-   5. **Installed in the evening?** If the first start is more than about two hours after sunset, the install day is
-      too late for that day's final poll. By default the program starts from the *next* day, so the install day
-      never reaches PVOutput, and won't match. To include it, set `"InitialBackfillDays": 1` in the `Budget` section
-      of `uploader.json` before the first start. This only applies to the very first run.
+      Catch-up only goes back as far as PVOutput accepts (14 days, or 90 with a donation), so days older than that
+      stay missing. Otherwise, if a day is still out by more than about 0.2 kWh once it's caught up, see
+      [Support](#support).
+   5. **Installed in the evening?** If the first start was more than about two hours after sunset and you didn't set
+      `InitialBackfillDays` (see Part 6), the install day never reached PVOutput and won't match. It can't be added
+      afterwards. Every day after it will match.
    6. If you set `SolarEdge.InverterSerials` to upload only some of your inverters, PVOutput only gets their
       production, while the app shows the whole site. Then the totals won't match, and that's expected.
 
