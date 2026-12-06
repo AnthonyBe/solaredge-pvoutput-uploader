@@ -457,8 +457,9 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    > **Installing in the evening?** If you'll first start the program (in Part 10 or Part 11) more than about two
    > hours after sunset, also change `"InitialBackfillDays": 0` to `"InitialBackfillDays": 1`. Otherwise today is too
    > late for today's last poll and the program starts from tomorrow, so today's production never reaches PVOutput.
-   > The value counts back from the day of the program's **first poll** (normally tomorrow morning). If the PC will
-   > be off tomorrow, use the number of days from today to the first poll instead.
+   > The value counts back from the day of the program's first **successful** poll (normally tomorrow morning). If
+   > the PC will be off tomorrow, use the number of days from today to that poll instead. It can't reach further back
+   > than PVOutput accepts: at most `13` (`89` with a PVOutput donation).
    >
    > It only takes effect if it's set before that first poll. If you've already started the program tonight and the
    > log says it's waiting for daylight, you can still change it: save `uploader.json` (**Ctrl+S**) first, then
