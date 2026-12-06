@@ -80,8 +80,12 @@ the limit has been reached, the program stops asking until the new month starts.
   the Free plan.
 - **5-minute points from 15-minute data.** SolarEdge only provides 15-minute blocks, but most PVOutput systems use a
   5-minute status interval. Each block is written into its three 5-minute slots: the power is the block's average,
-  and the day's energy total climbs smoothly through the block. Daily totals match the SolarEdge app (in testing,
-  24.68 kWh on PVOutput against 24.6 kWh in the app).
+  and the day's energy total climbs smoothly through the block.
+- **Daily totals match the SolarEdge app, to the app's one decimal place.** The app shows a day's **Solar
+  Production** to one decimal place (in testing it appeared to cut off the second decimal rather than round), while
+  PVOutput shows the exact watt-hours. So the two rarely match exactly, but they should differ by less than 0.1 kWh.
+  In testing: 24,676 Wh on PVOutput against 24.6 kWh in the app, and 21,091 Wh against 21.0 kWh. See
+  [Part 12, step 6](#part-12-check-its-working) for how to compare yours.
 - **Generation only, by default.** The program only sends solar *generation* (energy and power). If something else
   already sends your *consumption*, voltage, battery or temperature data to the same PVOutput system (for example a
   Tesla Powerwall uploader), that data is left alone. It can send consumption from SolarEdge meters too, if you want
@@ -659,6 +663,18 @@ Wait about 20 minutes (during daylight), then check:
 5. **SolarEdge credits.** In [developer.solaredge.com](https://developer.solaredge.com), the **Credit cycle** gauge
    should go up by about 4 an hour during the day and stay well under 2,000 for the month.
 
+6. **The next day, compare yesterday's total with the SolarEdge app.** This is the best check that nothing is being
+   missed or counted twice. Do it for the first few days, and any time something looks off.
+   1. In the **mySolarEdge** app (or at [monitoring.solaredge.com](https://monitoring.solaredge.com)), look at
+      **yesterday's Solar Production**, for example `21.0 kWh`.
+   2. On PVOutput, open your system and look at **yesterday's generation**, for example `21.091kWh`. It's in the list
+      of daily outputs, or at the end of yesterday's live graph.
+   3. They should agree to within **0.1 kWh**. The app only shows one decimal place, so a small difference is normal:
+      21,091 Wh on PVOutput and 21.0 kWh in the app is a match.
+   4. Expect bigger differences for a day the PC was off for a long time and the catch-up hasn't finished yet, or for
+      the day you installed (PVOutput only has that day from when the program started, unless something else was
+      uploading before). If a normal day is out by more than about 0.2 kWh, see [Support](#support).
+
 ### Part 13: Keep the PC awake
 
 The program can only run while the PC is on and awake.
@@ -834,6 +850,7 @@ Get-Service SolarEdgeUploader
 | `install-service.ps1`: *"No SolarEdge authorisation yet"* | Do Part 8 first. |
 | Service shows **Stopped** shortly after starting | Look at the log (Part 12, step 3). *"No SolarEdge authorisation found"*: do Part 8, then `Start-Service SolarEdgeUploader`. |
 | Nothing new on PVOutput at night | Normal: no sun, no polls. The first poll is 15–30 minutes after sunrise. |
+| PVOutput's daily total is a little different from the SolarEdge app (for example 21,091 Wh vs 21.0 kWh) | Normal: the app shows one decimal place. Within 0.1 kWh is a match (see Part 12, step 6). |
 | PVOutput is 15–30 minutes behind the SolarEdge app | Normal: SolarEdge provides data in 15-minute blocks, and each block is uploaded at the first poll after it ends. It's at most 15 minutes when polls land on block boundaries. |
 | Log: *"monthly credit limit reached"* | Something else is also using your SolarEdge credits, or the plan changed. Polling resumes when the credit cycle resets. Lower `BudgetFraction` if you use the API for other things. |
 

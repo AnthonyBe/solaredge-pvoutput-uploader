@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Documentation
+- README: compare each day's total with the SolarEdge app's Solar Production (Part 12, step 6, plus a
+  troubleshooting row). The app shows one decimal place, so totals rarely match exactly but should agree to within
+  0.1 kWh.
 - README: Supported Windows versions (Windows 11 x64 recommended; Windows Server 2016+ and Windows 10 LTSC editions
   supported; Windows 10 Home/Pro should work but isn't supported; Arm untested; 32-bit not supported), following
   .NET 10's supported operating systems.
