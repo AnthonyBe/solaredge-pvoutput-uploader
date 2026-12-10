@@ -994,19 +994,27 @@ named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for example `SOLAREDGE_UPLOADER_Sol
 service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDirectory` (see
 [Moving the data folder](#moving-the-data-folder)).
 
+The table is grouped the same way as `uploader.json`. A setting written `Section.Key` goes inside that section's
+`{ … }` block, as `"Key": value`. For example, `Budget.NoDataWarningHours` is `"NoDataWarningHours": 3` inside
+`"Budget": { … }`. The last few settings aren't in any section: they go at the top level of the file, like
+`"TimeZone"`.
+
 | Setting | Default | Notes |
 |---|---|---|
+| **`"SolarEdge": { … }`: your SolarEdge application and what to read** | | |
 | `SolarEdge.ClientId` / `ClientSecret` | — | From your Site Access application. Required. |
 | `SolarEdge.RedirectUri` | `http://localhost:8765/callback` | Must match the application exactly. |
 | `SolarEdge.SiteId` | from `authorize` | Only needed to override the approved site. |
 | `SolarEdge.InverterSerials` | all | Sum only these inverters, e.g. `["7E1234B5-67"]`. |
 | `SolarEdge.UploadConsumption` | `false` | Also read the site's meters and send consumption (v3/v4), for whole days including the night (on Free, the night is fetched on the first poll after sunrise). Costs roughly a second credit per poll. Leave off if something else already sends consumption. |
 | `SolarEdge.UploadVoltage` | `false` | Send inverter AC voltage as v6. Leave off if something else already sends voltage. |
+| **`"PvOutput": { … }`: your PVOutput system and how to upload** | | |
 | `PvOutput.ApiKey` / `SystemId` | — | Required. |
 | `PvOutput.StatusIntervalMinutes` | `5` | Must match your PVOutput system: 5 or 15. |
 | `PvOutput.DonationMode` | `false` | Donation accounts: 100 statuses per batch and 90 days of history. |
 | `PvOutput.MaxRequestsPerHour` | `20` | PVOutput allows 60/hour per API key (300 with a donation), shared with any other uploader using the key. |
 | `PvOutput.DryRun` | `false` | Log what would be sent, send nothing. Nothing is recorded as sent, so turning it off uploads everything for real. |
+| **`"Budget": { … }`: SolarEdge credits and when to poll** | | |
 | `Budget.Tier` | `Free` | `Free`, `BusinessStarter`, `BusinessGrowth`, `BusinessPro`, or `Custom`. |
 | `Budget.MonthlyCredits` / `CallsPerMinute` | tier's | Override the tier's limits (required for `Custom`). |
 | `Budget.BillingCycleDay` | `1` | Day of the month your credits reset (see the developer console). |
@@ -1019,8 +1027,10 @@ service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDir
 | `Budget.NoDataWarningHours` | `3` | Hours of daylight with no new inverter data before it's treated as an outage: a warning (log and Windows Event Log) and slower polling. 1–24. See [When SolarEdge stops sending data](#when-solaredge-stops-sending-data). |
 | `Budget.OutagePollMinutes` | `60` | How often to check SolarEdge during an outage, 1–240. Never more often than the normal interval. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
+| **`"Location": { … }`: where the panels are, for sunrise and sunset** | | |
 | `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). Required. |
 | `Location.DaylightPaddingMinutes` | `30` | Data is fetched from this long before sunrise to this long after sunset (0–180). |
+| **Top level (not inside any section)** | | |
 | `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
 | `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path. |
 | `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
