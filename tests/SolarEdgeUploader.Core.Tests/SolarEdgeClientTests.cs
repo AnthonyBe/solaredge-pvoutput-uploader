@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using SolarEdgeUploader.Core.Budget;
@@ -161,6 +162,36 @@ public class SolarEdgeClientTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 3, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeWindow Range = new(Now.AddHours(-2), Now);
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<string> Messages { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Messages.Add(formatter(state, exception));
+    }
+
+    [Fact]
+    public async Task Request_times_are_logged_in_the_sites_time_zone_not_UTC()
+    {
+        using var dir = new TempDir();
+        var time = new FakeTimeProvider(Now);
+        var store = new TokenStore(dir.File("tokens.dat"), new PlainTextTokenProtector());
+        store.Save(new StoredTokens(2951500, "access", Now.AddHours(1), "refresh", Now));
+        var http = new HttpClient(new FakeHandler((_, _) => FakeHandler.Json(HttpStatusCode.OK, "{\"inverters\":{}}")));
+        var options = new SolarEdgeOptions { ClientId = "cid", ClientSecret = "secret" };
+        var log = new CapturingLogger();
+        var client = new SolarEdgeClient(http, options, new OAuthClient(http, options, store, time, NullLogger.Instance),
+            new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 3)), new CallsPerMinuteLimiter(10, time), time, log,
+            displayZone: TestSupport.Sydney);
+
+        await client.GetInverterTelemetryAsync(Range, [], CancellationToken.None);
+
+        // 2026-12-02 22:00Z → 2026-12-03 00:00Z is 09:00 → 11:00 in Sydney (UTC+11).
+        Assert.Contains(log.Messages, m => m.Contains("2026-12-03 09:00 → 2026-12-03 11:00", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Messages, m => m.Contains('Z', StringComparison.Ordinal) && m.Contains("telemetry", StringComparison.Ordinal));
+    }
 
     private static (SolarEdgeClient Client, CreditLedger Ledger, FakeHandler Handler, FakeTimeProvider Time) Make(TempDir dir, Func<HttpRequestMessage, string?, HttpResponseMessage> respond, long? siteOverride = null)
     {

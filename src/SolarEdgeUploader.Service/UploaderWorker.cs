@@ -65,7 +65,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
         {
             var now = app.Time.GetUtcNow();
             app.Ledger.Roll(app.Days.LocalDate(now));
-            var plan = app.Planner.Plan(now, app.Ledger);
+            var plan = app.Planner.Plan(now, app.Ledger, app.Coverage.LastGenerationDataUtc);
             if (plan.NextPollUtc > now)
                 logger.LogInformation("Next SolarEdge poll {When} ({Reason})",
                     TimeZoneInfo.ConvertTime(plan.NextPollUtc, app.Days.Zone).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), plan.Reason);
@@ -87,7 +87,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             // if the poll is still due now, and only spend what the planner allows.
             var wokeAt = app.Time.GetUtcNow();
             app.Ledger.Roll(app.Days.LocalDate(wokeAt));
-            var due = app.Planner.Plan(wokeAt, app.Ledger);
+            var due = app.Planner.Plan(wokeAt, app.Ledger, app.Coverage.LastGenerationDataUtc);
             if (due.BudgetExhausted || due.NextPollUtc > wokeAt) continue;
 
             try

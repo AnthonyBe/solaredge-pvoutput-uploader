@@ -59,7 +59,7 @@ public sealed class AppServices : IDisposable
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));
         OAuth.Refreshed += () => Ledger.RecordTokenRefresh(options.Budget.CountTokenRefreshes);
         Limiter = new CallsPerMinuteLimiter(options.Budget.Limits.CallsPerMinute, time);
-        SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"), SiteId);
+        SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"), SiteId, zone);
         PvOutput = new PvOutputClient(_http, options.PvOutput);
 
         // Fetched data belongs to one SolarEdge site and the sent log to one PVOutput system, so changing either

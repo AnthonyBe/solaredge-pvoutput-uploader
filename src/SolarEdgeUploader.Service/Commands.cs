@@ -82,7 +82,7 @@ public static class Commands
         var zone = app.Days.Zone;
         var limits = app.Options.Budget.Limits;
         app.Ledger.Roll(app.Days.LocalDate(now));
-        var plan = app.Planner.Plan(now, app.Ledger);
+        var plan = app.Planner.Plan(now, app.Ledger, app.Coverage.LastGenerationDataUtc);
         StoredTokens? tokens = null;
         string? tokenProblem = null;
         try { tokens = app.Tokens.Load(); }
@@ -94,6 +94,11 @@ public static class Commands
         Console.WriteLine($"Last poll:         {Local(app.Ledger.LastPollUtc, zone)}");
         Console.WriteLine($"Next poll:         {Local(plan.NextPollUtc, zone)} ({plan.Reason})");
         Console.WriteLine($"Generation up to:  {Local(app.Coverage.GenerationCoveredUntilUtc, zone)}");
+        var lastData = app.Coverage.LastGenerationDataUtc;
+        var outage = SolarEdgeUploader.Core.Engine.DataOutage.IsOutage(app.Days, app.Options.Budget, lastData, now);
+        Console.WriteLine($"Last data:         {Local(lastData, zone)}{(outage ? "  ** NO DATA FROM SOLAREDGE SINCE THEN: check the SolarEdge app, the inverter, and your internet connection **" : "")}");
+        foreach (var gap in app.Coverage.Gaps)
+            Console.WriteLine($"Gap to re-fetch:   {Local(gap.FromUtc, zone)} to {Local(gap.ToUtc, zone)}, next try {Local(gap.NextAttemptUtc, zone)}");
         if (app.Options.SolarEdge.UploadConsumption)
             Console.WriteLine($"Consumption up to: {Local(app.Coverage.ConsumptionCoveredUntilUtc, zone)}");
         Console.WriteLine($"Statuses tracked:  {app.Sent.Count}");

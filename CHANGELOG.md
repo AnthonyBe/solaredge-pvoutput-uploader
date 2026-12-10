@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — 2026-12-10
+
+### When SolarEdge stops sending data
+- After 3 hours of daylight with no new inverter data, a warning goes to the log and the Windows Event Log, once a day
+  while it lasts: *"SolarEdge has had no data since …: check in the SolarEdge app for any errors (e.g. "Site not
+  communicating"), check your inverter and its connection to SolarEdge, and check your internet connection."* 0.1.4
+  kept polling silently: when an inverter breaker tripped on 7 December, nothing in the log said so for three days.
+- During such an outage, SolarEdge is checked once an hour instead of every 15 minutes (about 15 credits a day instead
+  of about 57). Normal polling resumes as soon as data is back.
+- When data comes back, the missing period is fetched again an hour later and once more the next day, so readings an
+  inverter stored while offline and sent late still reach PVOutput (within PVOutput's 14 or 90 days).
+- New settings: `Budget.NoDataWarningHours` (default 3) and `Budget.OutagePollMinutes` (default 60).
+- `status` shows when SolarEdge last had data, flags an outage, and lists any gaps waiting to be fetched again.
+
+### Logs
+- The SolarEdge request lines now show times in the site's time zone, like the rest of the log, instead of UTC
+  (`2026-12-10 10:15 → 2026-12-10 11:14`, not `2026-12-09 23:15:00Z → 2026-12-10 00:14:35Z`).
 
 ### Build
 - Every GitHub release now starts with links to the install guide, updating steps and support
