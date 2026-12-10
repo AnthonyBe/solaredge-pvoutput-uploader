@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+- README: the Settings table is grouped by `uploader.json` section (SolarEdge, PvOutput, Budget, Location, top
+  level), with a note on how `Section.Key` maps to the file.
+
 ## 0.1.5 — 2026-12-10
 
 ### When SolarEdge stops sending data
