@@ -56,6 +56,18 @@ public sealed class CoverageState(string path)
         set => Change(s => s.Gaps = [.. value]);
     }
 
+    /// <summary>
+    /// Records new inverter data in one write: the newest data time, any gaps found before it (to fetch again), and,
+    /// if there were gaps, clears the outage warning so a new outage is reported again.
+    /// </summary>
+    public void RecordData(DateTimeOffset lastDataUtc, IReadOnlyCollection<DataGap> newGaps) => Change(s =>
+    {
+        s.LastGenerationDataUtc = lastDataUtc;
+        if (newGaps.Count == 0) return;
+        s.Gaps = [.. s.Gaps, .. newGaps];
+        s.OutageWarnedOn = null;
+    });
+
     private State Read() => JsonFile.Read<State>(path) ?? new State();
 
     private void Change(Action<State> change)

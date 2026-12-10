@@ -50,34 +50,41 @@ public sealed class UploaderEngine(
         if (options.SolarEdge.UploadConsumption)
             work.AddRange(coveragePlanner.Plan(now, coverage.ConsumptionCoveredUntilUtc, wholeDays: true).Select(r => (Range: r, Meters: true)));
 
-        foreach (var (range, meters) in work)
+        // Generation data that's been merged is tracked even if a later request in this poll fails.
+        try
         {
-            if (calls + 1 > callCap || ledger.Used + 1 > options.Budget.Limits.MonthlyCredits)
+            foreach (var (range, meters) in work)
             {
-                TrackData(now, lastDataBefore, newBlocks, fetchedGeneration);
-                ledger.RecordPoll(now);
-                logger.LogInformation("Made {Calls} SolarEdge calls this poll; the rest of the backlog is fetched on later polls", calls);
-                return new PollResult(calls, bucketCount, MoreToFetch: true);
+                if (calls + 1 > callCap || ledger.Used + 1 > options.Budget.Limits.MonthlyCredits)
+                {
+                    ledger.RecordPoll(now);
+                    logger.LogInformation("Made {Calls} SolarEdge calls this poll; the rest of the backlog is fetched on later polls", calls);
+                    return new PollResult(calls, bucketCount, MoreToFetch: true);
+                }
+
+                var fetched = meters
+                    ? TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct))
+                    : TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials);
+                calls++;
+
+                // Drop the window still in progress; it's fetched complete next time.
+                var complete = fetched.Where(b => b.EndUtc <= now).ToList();
+                buckets.Merge(complete);
+                bucketCount += complete.Count;
+                if (!meters)
+                {
+                    fetchedGeneration = true;
+                    newBlocks.AddRange(complete.Where(b => lastDataBefore is not { } before || b.EndUtc > before));
+                }
+
+                var covered = CoveragePlanner.CoveredAfterFetch(range.End < now ? range.End : now);
+                if (meters) coverage.ConsumptionCoveredUntilUtc = covered;
+                else coverage.GenerationCoveredUntilUtc = covered;
             }
-
-            var fetched = meters
-                ? TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct))
-                : TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials);
-            calls++;
-
-            // Drop the window still in progress; it's fetched complete next time.
-            var complete = fetched.Where(b => b.EndUtc <= now).ToList();
-            buckets.Merge(complete);
-            bucketCount += complete.Count;
-            if (!meters)
-            {
-                fetchedGeneration = true;
-                newBlocks.AddRange(complete.Where(b => lastDataBefore is not { } before || b.EndUtc > before));
-            }
-
-            var covered = CoveragePlanner.CoveredAfterFetch(range.End < now ? range.End : now);
-            if (meters) coverage.ConsumptionCoveredUntilUtc = covered;
-            else coverage.GenerationCoveredUntilUtc = covered;
+        }
+        finally
+        {
+            TrackData(now, lastDataBefore, newBlocks, fetchedGeneration);
         }
 
         if (coverage.GenerationCoveredUntilUtc is null)
@@ -85,7 +92,6 @@ public sealed class UploaderEngine(
         if (options.SolarEdge.UploadConsumption && coverage.ConsumptionCoveredUntilUtc is null)
             coverage.ConsumptionCoveredUntilUtc = CoveragePlanner.CoveredAfterFetch(now);
 
-        TrackData(now, lastDataBefore, newBlocks, fetchedGeneration);
         ledger.RecordPoll(now);
         return new PollResult(calls, bucketCount, MoreToFetch: false);
     }
@@ -106,19 +112,24 @@ public sealed class UploaderEngine(
             return;
         }
 
-        var firstNewStart = newBlocks.Min(b => b.StartUtc);
-        coverage.LastGenerationDataUtc = newBlocks.Max(b => b.EndUtc);
-        if (lastDataBefore is not { } before) return;
+        // Every daylight stretch of an hour or more with no data, before or between the new blocks, is a gap. One
+        // catch-up response can span an outage, so the blocks aren't assumed to be contiguous.
+        var gaps = new List<DataGap>();
+        DateTimeOffset? previousEnd = lastDataBefore;
+        foreach (var block in newBlocks.OrderBy(b => b.StartUtc))
+        {
+            if (previousEnd is { } end && days.SunUpTimeBetween(end, block.StartUtc) >= DataOutage.MinGapToRefetch)
+                gaps.Add(new DataGap(end, block.StartUtc, now + DataOutage.FirstRefetchDelay, DataOutage.RefetchAttempts));
+            if (previousEnd is not { } p || block.EndUtc > p) previousEnd = block.EndUtc;
+        }
 
-        var gap = days.SunUpTimeBetween(before, firstNewStart);
-        if (gap < DataOutage.MinGapToRefetch) return;
-
-        coverage.Gaps = [.. coverage.Gaps, new DataGap(before, firstNewStart, now + DataOutage.FirstRefetchDelay, DataOutage.RefetchAttempts)];
-        coverage.OutageWarnedOn = null;
-        logger.LogInformation(
-            "SolarEdge data is back: new data from {Back:yyyy-MM-dd HH:mm}, after none since {Since:yyyy-MM-dd HH:mm}. "
-            + "That period will be fetched again in about an hour, and again tomorrow, in case the inverter stored readings and sends them late",
-            days.ToLocal(firstNewStart), days.ToLocal(before));
+        // The new last-data time and the gaps are saved together, so a stop between them can't lose a gap.
+        coverage.RecordData(previousEnd!.Value, gaps);
+        foreach (var gap in gaps)
+            logger.LogInformation(
+                "SolarEdge data is back: new data from {Back:yyyy-MM-dd HH:mm}, after none since {Since:yyyy-MM-dd HH:mm}. "
+                + "That period will be fetched again in about an hour, and again tomorrow, in case the inverter stored readings and sends them late",
+                days.ToLocal(gap.ToUtc), days.ToLocal(gap.FromUtc));
     }
 
     private void WarnIfOutage(DateTimeOffset now, DateTimeOffset lastData)

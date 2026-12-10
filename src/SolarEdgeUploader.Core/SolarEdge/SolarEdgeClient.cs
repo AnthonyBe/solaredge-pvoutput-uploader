@@ -45,8 +45,12 @@ public sealed class SolarEdgeClient(
     CallsPerMinuteLimiter limiter,
     TimeProvider time,
     ILogger logger,
-    long? pinnedSiteId = null) : ISolarEdgeApi
+    long? pinnedSiteId = null,
+    TimeZoneInfo? displayZone = null) : ISolarEdgeApi
 {
+    /// <summary>Times in the log are shown in the site's time zone, like the rest of the log (requests are sent in UTC).</summary>
+    private DateTimeOffset ForLog(DateTimeOffset utc) => displayZone is null ? utc : TimeZoneInfo.ConvertTime(utc, displayZone);
+
     public Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct) =>
         GetAsync(serials.Count == 0
             ? "inverters/telemetry"
@@ -86,8 +90,8 @@ public sealed class SolarEdgeClient(
                 if (resp.IsSuccessStatusCode)
                 {
                     ledger.RecordCall();
-                    logger.LogInformation("SolarEdge {Path} {From:u} → {To:u}: {Bytes} bytes (credits used this cycle: {Used})",
-                        path, range.Start, range.End, body.Length, ledger.Used);
+                    logger.LogInformation("SolarEdge {Path} {From:yyyy-MM-dd HH:mm} → {To:yyyy-MM-dd HH:mm}: {Bytes} bytes (credits used this cycle: {Used})",
+                        path, ForLog(range.Start), ForLog(range.End), body.Length, ledger.Used);
                     return body;
                 }
 

@@ -1017,7 +1017,7 @@ service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDir
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
 | `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
 | `Budget.NoDataWarningHours` | `3` | Hours of daylight with no new inverter data before it's treated as an outage: a warning (log and Windows Event Log) and slower polling. 1–24. See [When SolarEdge stops sending data](#when-solaredge-stops-sending-data). |
-| `Budget.OutagePollMinutes` | `60` | How often to check SolarEdge during an outage. From `MinPollMinutes` to 240. |
+| `Budget.OutagePollMinutes` | `60` | How often to check SolarEdge during an outage, 1–240. Never more often than the normal interval. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
 | `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). Required. |
 | `Location.DaylightPaddingMinutes` | `30` | Data is fetched from this long before sunrise to this long after sunset (0–180). |

@@ -49,7 +49,10 @@ public class OutageTests
             return Task.FromResult(json);
         }
 
-        public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) => Task.FromResult("{}");
+        public bool MetersFail { get; set; }
+
+        public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) =>
+            MetersFail ? throw new HttpRequestException("meters down") : Task.FromResult("{}");
     }
 
     private sealed class NullPvOutput : IPvOutputApi
@@ -70,7 +73,7 @@ public class OutageTests
     }
 
     private sealed record Rig(UploaderEngine Engine, ScriptedSolarEdge SolarEdge, CreditLedger Ledger, CoverageState Coverage,
-        FakeTimeProvider Time, ListLogger Log, PollPlanner Planner, DaylightWindows Days, UploaderOptions Options)
+        FakeTimeProvider Time, ListLogger Log, PollPlanner Planner, DaylightWindows Days, UploaderOptions Options, BucketStore Buckets)
     {
         public async Task PollAt(DateTimeOffset at)
         {
@@ -79,9 +82,10 @@ public class OutageTests
         }
     }
 
-    private static Rig Make(TempDir dir, DateTimeOffset now)
+    private static Rig Make(TempDir dir, DateTimeOffset now, bool consumption = false)
     {
         var o = ValidOptions(dir.Path);
+        o.SolarEdge.UploadConsumption = consumption;
         var time = new FakeTimeProvider(now);
         var days = new DaylightWindows(o.Location, o.ResolveTimeZone());
         var se = new ScriptedSolarEdge();
@@ -89,11 +93,12 @@ public class OutageTests
         var coverage = new CoverageState(dir.File("coverage.json"));
         var sent = new SentLog(dir.File("sent.json"));
         var log = new ListLogger();
-        var engine = new UploaderEngine(o, se, new BucketStore(dir.File("buckets"), days), coverage,
+        var store = new BucketStore(dir.File("buckets"), days);
+        var engine = new UploaderEngine(o, se, store, coverage,
             new CoveragePlanner(days, o.Budget, o.PvOutput),
             new SlotBuilder(days, o.PvOutput.StatusIntervalMinutes, o.SolarEdge.UploadVoltage, o.SolarEdge.UploadConsumption),
             new StatusUploader(new NullPvOutput(), sent, o.PvOutput, time, log), sent, ledger, days, time, log);
-        return new Rig(engine, se, ledger, coverage, time, log, new PollPlanner(o.Budget, o.SolarEdge, days), days, o);
+        return new Rig(engine, se, ledger, coverage, time, log, new PollPlanner(o.Budget, o.SolarEdge, days), days, o, store);
     }
 
     private static readonly DateTimeOffset BreakerTrips = Local(2026, 12, 7, 14, 15);
@@ -196,6 +201,8 @@ public class OutageTests
         await rig.PollAt(Local(2026, 12, 8, 11, 30));
 
         Assert.Contains(rig.SolarEdge.InverterCalls, c => c.Start <= BreakerTrips);   // the gap was requested again
+        var recovered = rig.Buckets.Load(new DateOnly(2026, 12, 7)).Single(b => b.StartUtc == Local(2026, 12, 7, 16, 0));
+        Assert.Equal(500, recovered.EnergyWh);                                          // and the late readings were kept
         Assert.Equal(Local(2026, 12, 8, 11, 30), rig.Coverage.LastGenerationDataUtc);
         var retry = Assert.Single(rig.Coverage.Gaps);                                 // one more try tomorrow
         Assert.Equal(1, retry.AttemptsLeft);
@@ -204,6 +211,37 @@ public class OutageTests
 
         await rig.PollAt(Local(2026, 12, 9, 11, 30));
         Assert.Empty(rig.Coverage.Gaps);
+    }
+
+    [Fact]
+    public async Task A_gap_inside_one_response_is_found_too()
+    {
+        // The PC was off over the outage: the first poll afterwards gets data from before and after it in one response.
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 8, 9, 0));
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 8, 6), Local(2026, 12, 8, 9, 0));
+        await rig.PollAt(Local(2026, 12, 8, 9, 0));
+
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 8, 9, 0), Local(2026, 12, 8, 10, 0));    // then nothing 10:00-14:00
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 8, 14, 0), Local(2026, 12, 8, 14, 15));
+        await rig.PollAt(Local(2026, 12, 8, 14, 15));
+
+        var gap = Assert.Single(rig.Coverage.Gaps);
+        Assert.Equal((Local(2026, 12, 8, 10, 0), Local(2026, 12, 8, 14, 0)), (gap.FromUtc, gap.ToUtc));
+        Assert.Equal(Local(2026, 12, 8, 14, 15), rig.Coverage.LastGenerationDataUtc);
+    }
+
+    [Fact]
+    public async Task Generation_data_is_tracked_even_when_the_meter_request_after_it_fails()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 8, 13), consumption: true);
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 8, 6), Local(2026, 12, 8, 13));
+        rig.SolarEdge.MetersFail = true;
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => rig.PollAt(Local(2026, 12, 8, 13)));
+
+        Assert.Equal(Local(2026, 12, 8, 13), rig.Coverage.LastGenerationDataUtc);
     }
 
     [Fact]
@@ -238,7 +276,7 @@ public class OutageTests
         using var dir = new TempDir();
         var o = ValidOptions(dir.Path);
         o.Budget.NoDataWarningHours = 0;
-        o.Budget.OutagePollMinutes = 5;
+        o.Budget.OutagePollMinutes = 0;
 
         var errors = o.Validate().ToList();
 

@@ -14,6 +14,10 @@
 - New settings: `Budget.NoDataWarningHours` (default 3) and `Budget.OutagePollMinutes` (default 60).
 - `status` shows when SolarEdge last had data, flags an outage, and lists any gaps waiting to be fetched again.
 
+### Logs
+- The SolarEdge request lines now show times in the site's time zone, like the rest of the log, instead of UTC
+  (`2026-12-10 10:15 → 2026-12-10 11:14`, not `2026-12-09 23:15:00Z → 2026-12-10 00:14:35Z`).
+
 ### Build
 - Every GitHub release now starts with links to the install guide, updating steps and support
   (`.github/release-notes-header.md`), before GitHub's generated list of changes.
