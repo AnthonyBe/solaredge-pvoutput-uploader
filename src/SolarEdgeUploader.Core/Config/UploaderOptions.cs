@@ -55,6 +55,10 @@ public sealed class UploaderOptions
             yield return $"Budget.MaxCallsPerPoll must be at least {creditsPerPoll}{(SolarEdge.UploadConsumption ? " when SolarEdge.UploadConsumption is on (inverters + meters)" : "")}.";
         if (Budget.OverlapMinutes is < 0 or > BudgetOptions.MaxOverlapMinutes)
             yield return $"Budget.OverlapMinutes must be 0-{BudgetOptions.MaxOverlapMinutes}.";
+        if (Budget.NoDataWarningHours is < 1 or > 24)
+            yield return "Budget.NoDataWarningHours must be 1-24.";
+        if (Budget.OutagePollMinutes < Budget.MinPollMinutes || Budget.OutagePollMinutes > 240)
+            yield return $"Budget.OutagePollMinutes must be between Budget.MinPollMinutes ({Budget.MinPollMinutes}) and 240.";
 
         if (Location.Latitude is < -90 or > 90) yield return "Location.Latitude must be between -90 and 90.";
         if (Location.Longitude is < -180 or > 180) yield return "Location.Longitude must be between -180 and 180.";
@@ -160,6 +164,16 @@ public sealed class BudgetOptions
 
     /// <summary>Most SolarEdge calls in one poll. Larger gaps (after downtime) are caught up over the next polls.</summary>
     public int MaxCallsPerPoll { get; set; } = 6;
+
+    /// <summary>
+    /// Hours of daylight (sunrise to sunset) without any new inverter data from SolarEdge before it's treated as an
+    /// outage: a warning is logged (and written to the Windows Event Log), and polling backs off to
+    /// <see cref="OutagePollMinutes"/>. SolarEdge's platform is sometimes late, so this isn't too short.
+    /// </summary>
+    public int NoDataWarningHours { get; set; } = 3;
+
+    /// <summary>Poll interval while there's an outage (see <see cref="NoDataWarningHours"/>), to save credits.</summary>
+    public int OutagePollMinutes { get; set; } = 60;
 
     public TierLimits Limits
     {

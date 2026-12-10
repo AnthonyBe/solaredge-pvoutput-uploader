@@ -21,6 +21,8 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
 {
     public TimeZoneInfo Zone => zone;
 
+    public DateTimeOffset ToLocal(DateTimeOffset utc) => TimeZoneInfo.ConvertTime(utc, zone);
+
     public DateOnly LocalDate(DateTimeOffset utc) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utc, zone).DateTime);
 
     /// <summary>Local midnight-to-midnight of a date, in UTC.</summary>
@@ -48,6 +50,18 @@ public sealed class DaylightWindows(LocationOptions location, TimeZoneInfo zone)
 
     /// <summary>Sunrise to sunset, unpadded, clipped to the local day (same rules as <see cref="DaylightPeriods"/>).</summary>
     public IReadOnlyList<TimeWindow> SunUpPeriods(DateOnly date) => Periods(date, TimeSpan.Zero);
+
+    /// <summary>How much of the time between <paramref name="fromUtc"/> and <paramref name="toUtc"/> the sun was up (no padding).</summary>
+    public TimeSpan SunUpTimeBetween(DateTimeOffset fromUtc, DateTimeOffset toUtc)
+    {
+        if (toUtc <= fromUtc) return TimeSpan.Zero;
+        var range = new TimeWindow(fromUtc, toUtc);
+        var total = TimeSpan.Zero;
+        for (var d = LocalDate(fromUtc); d <= LocalDate(toUtc); d = d.AddDays(1))
+            foreach (var p in SunUpPeriods(d))
+                if (range.Intersect(p) is { } overlap) total += overlap.Length;
+        return total;
+    }
 
     /// <summary>
     /// The windows in which polls are scheduled on a date. Daylight-only: from the end of the first complete 15-minute

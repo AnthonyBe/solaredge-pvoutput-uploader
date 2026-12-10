@@ -16,6 +16,9 @@ public sealed class CoverageState(string path)
         /// <summary>Generation cursor (name kept from 0.1.0).</summary>
         public DateTimeOffset? CoveredUntilUtc { get; set; }
         public DateTimeOffset? ConsumptionCoveredUntilUtc { get; set; }
+        public DateTimeOffset? LastGenerationDataUtc { get; set; }
+        public DateOnly? OutageWarnedOn { get; set; }
+        public List<DataGap> Gaps { get; set; } = [];
     }
 
     private readonly Lock _gate = new();
@@ -32,6 +35,27 @@ public sealed class CoverageState(string path)
         set => Change(s => s.ConsumptionCoveredUntilUtc = value);
     }
 
+    /// <summary>End of the newest 15-minute block of inverter data SolarEdge has returned.</summary>
+    public DateTimeOffset? LastGenerationDataUtc
+    {
+        get => Read().LastGenerationDataUtc;
+        set => Change(s => s.LastGenerationDataUtc = value);
+    }
+
+    /// <summary>Local date the last "no data" warning was logged (one reminder a day while an outage lasts).</summary>
+    public DateOnly? OutageWarnedOn
+    {
+        get => Read().OutageWarnedOn;
+        set => Change(s => s.OutageWarnedOn = value);
+    }
+
+    /// <summary>Periods that had no inverter data, to fetch again later (see <see cref="DataGap"/>).</summary>
+    public IReadOnlyList<DataGap> Gaps
+    {
+        get => Read().Gaps;
+        set => Change(s => s.Gaps = [.. value]);
+    }
+
     private State Read() => JsonFile.Read<State>(path) ?? new State();
 
     private void Change(Action<State> change)
@@ -44,6 +68,13 @@ public sealed class CoverageState(string path)
         }
     }
 }
+
+/// <summary>
+/// A daylight period that SolarEdge returned no inverter data for, found when data started arriving again. An inverter
+/// that lost its internet connection usually keeps its readings and uploads them once it's back, so the period is
+/// fetched again later: <see cref="NextAttemptUtc"/> is when, and <see cref="AttemptsLeft"/> how many more times.
+/// </summary>
+public sealed record DataGap(DateTimeOffset FromUtc, DateTimeOffset ToUtc, DateTimeOffset NextAttemptUtc, int AttemptsLeft);
 
 /// <summary>
 /// Decides which time ranges to request from SolarEdge. Generation is only fetched in daylight (there is none at

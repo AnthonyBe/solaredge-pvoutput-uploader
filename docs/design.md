@@ -88,6 +88,30 @@ call never makes an already-paid-for inverter range be fetched again.
 - A response that isn't the documented shape (bad JSON, missing device map, a null device) fails the poll; the credit
   is spent but the cursor doesn't move, so the range is fetched again at the next poll.
 
+## No data from SolarEdge (DataOutage)
+
+Added in 0.1.5, after the inverter's breaker tripped on 7 December 2026 and the service spent ~57 credits a day on
+empty `{"inverters":{}}` answers for three days without logging anything unusual.
+
+- **Last data.** `coverage.json` records `LastGenerationDataUtc`: the end of the newest inverter block SolarEdge has
+  returned. Blocks re-read by the overlap don't count. On a first run with no data it starts the clock at the first
+  successful fetch, so an inverter that's already off is still noticed.
+- **Outage.** Sun-up time (sunrise to sunset, no padding) since the last data is at least `NoDataWarningHours`
+  (default 3; SolarEdge's platform is sometimes slow). Only daylight counts, so nights, and the all-night polling on
+  paid tiers, never trigger it. Measured after each poll with a successful inverter request; a poll whose requests all
+  fail (our own network) learns nothing.
+- **Warning.** A `Warning` log entry (so also the Windows Event Log), once per local day while the outage lasts,
+  naming when data stopped and what to check.
+- **Back-off.** The planner polls no more often than `OutagePollMinutes` (default 60) while there's an outage. An
+  outage day costs ~15 credits instead of ~57. Polling returns to normal at the first poll with new data.
+- **Gap re-fetch.** When new data arrives, the sun-up time between the old last data and the first new block is the
+  gap. If it's at least an hour (shorter gaps are normal at dawn, and the overlap covers the rest), it's saved in
+  `coverage.json` with two attempts: one hour later (to give an inverter that lost its connection time to upload what
+  it stored), and 24 hours after that. An attempt moves the generation cursor back to the gap's start, so the normal
+  catch-up path (12-hour requests, `MaxCallsPerPoll`, the planner's credit cap) fetches it, and the bucket merge and
+  sent log upload whatever changed. Gaps older than PVOutput accepts are dropped. Re-fetched blocks are older than the
+  last data, so they never create a new gap.
+
 ## Turning buckets into statuses (SlotBuilder)
 
 SolarEdge stamps power/energy at the window **start** and voltage at the window **end**; the parser moves voltage back

@@ -1,5 +1,6 @@
 using System.Globalization;
 using SolarEdgeUploader.Core.Config;
+using SolarEdgeUploader.Core.Engine;
 using SolarEdgeUploader.Core.Time;
 
 namespace SolarEdgeUploader.Core.Budget;
@@ -13,7 +14,8 @@ public sealed record PollPlan(DateTimeOffset NextPollUtc, TimeSpan Interval, int
 /// the whole cycle whatever the season. On Free (daylight only), polling runs from the end of the first 15-minute
 /// block after sunrise until sunset, plus one final poll after sunset; a credit per day is set aside for that final
 /// poll. Recomputed before every poll, so it adapts to catch-ups, failed calls and a cycle that started part-way
-/// through.
+/// through. While SolarEdge has had no inverter data for a while in daylight (an outage, see <see cref="DataOutage"/>),
+/// it polls no more often than <see cref="BudgetOptions.OutagePollMinutes"/>, to save credits.
 /// </summary>
 public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge, DaylightWindows daylight)
 {
@@ -23,7 +25,8 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
     /// <summary>Credits planned for this cycle (allowance × BudgetFraction).</summary>
     public int PlannedCredits => (int)Math.Floor(budget.Limits.MonthlyCredits * budget.BudgetFraction);
 
-    public PollPlan Plan(DateTimeOffset nowUtc, CreditLedger ledger)
+    /// <param name="lastDataUtc">End of the newest inverter data received, to back off during an outage.</param>
+    public PollPlan Plan(DateTimeOffset nowUtc, CreditLedger ledger, DateTimeOffset? lastDataUtc = null)
     {
         var cycleEnd = daylight.LocalMidnight(ledger.NextCycleStart);
         var left = PlannedCredits - ledger.Used;
@@ -43,6 +46,15 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         var affordablePolls = Math.Max(1, (left - reserveForRefreshes - reserveForFinalPolls) / CreditsPerPoll);
         var raw = TimeSpan.FromMinutes(Math.Ceiling(pollingTime.TotalMinutes / affordablePolls));
         var interval = raw < min ? min : raw > max ? max : raw;
+        var everyText = $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)";
+        if (DataOutage.IsOutage(daylight, budget, lastDataUtc, nowUtc))
+        {
+            var backoff = TimeSpan.FromMinutes(budget.OutagePollMinutes);
+            if (interval < backoff) interval = backoff;
+            var since = TimeZoneInfo.ConvertTime(lastDataUtc!.Value, daylight.Zone);
+            everyText = string.Create(CultureInfo.InvariantCulture,
+                $"no inverter data from SolarEdge since {since:yyyy-MM-dd HH:mm}; checking every {interval.TotalMinutes:F0} min until it's back");
+        }
 
         var last = ledger.LastPollUtc;
         var candidate = last is null ? nowUtc : last.Value + interval;
@@ -53,7 +65,7 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         var date = daylight.LocalDate(candidate);
         var windows = daylight.PollingWindows(date, budget.EffectiveDaylightOnly);
         if (WindowContaining(candidate) is { } current)
-            return RegularOrFinal(candidate, current, $"every {interval.TotalMinutes:F0} min ({left} credits left this cycle)");
+            return RegularOrFinal(candidate, current, everyText);
 
         // Just after a window: one final poll once the last 15-minute block of the padded daylight period has
         // finished, so that block is fetched complete. Yesterday's windows are included because sunset + padding can

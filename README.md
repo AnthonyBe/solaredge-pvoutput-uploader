@@ -99,6 +99,32 @@ the limit has been reached, the program stops asking until the new month starts.
 - **Restarts after failures.** Network problems and errors from SolarEdge or PVOutput are logged and retried. If
   something more serious goes wrong, Windows restarts the program automatically.
 
+### When SolarEdge stops sending data
+
+Sometimes SolarEdge has no new data to give: the inverter is switched off (for example its circuit breaker has
+tripped), it has lost its connection to SolarEdge (Wi-Fi, network cable or internet down), or SolarEdge's own platform
+is running late. The program can't tell these apart, but it can notice that nothing is arriving:
+
+1. **It waits 3 hours.** SolarEdge's platform is sometimes slow, so a short gap is normal. Only daylight counts:
+   no data at night is expected.
+2. **It warns you.** After 3 hours of daylight with no new data, it writes a warning to its log and to the Windows
+   Event Log, once a day while the problem lasts:
+
+   > SolarEdge has had no data since 2026-12-07 14:15: check in the SolarEdge app for any errors (e.g. "Site not
+   > communicating"), check your inverter and its connection to SolarEdge, and check your internet connection.
+
+   `status` shows it too (the **Last data** line).
+3. **It polls less often.** Until data comes back, it checks SolarEdge once an hour instead of every 15 minutes, so an
+   outage uses about 15 credits a day instead of about 57.
+4. **It fills the gap when data comes back.** It goes back to polling every 15 minutes straight away. An inverter that
+   only lost its connection usually stores its readings and sends them to SolarEdge once it's back online, sometimes
+   a while later. So the program fetches the missing period again about an hour after data returns, and once more the
+   next day, and uploads whatever has arrived. This works as far back as PVOutput accepts (14 days, or 90 with a
+   donation). If the inverter was switched off, there's nothing to fill in: it produced nothing in that time.
+
+Both the 3-hour wait and the hourly checks can be changed (`Budget.NoDataWarningHours` and
+`Budget.OutagePollMinutes` in the [settings](#settings)).
+
 ### Why setup includes a "developer account" and a sign-in step
 
 The new API doesn't use a simple API key. SolarEdge requires you to:
@@ -654,7 +680,9 @@ Wait about 20 minutes (during daylight), then check:
    cd 'C:\Program Files\SolarEdgeUploader'; .\SolarEdgeUploader.exe status
    ```
 
-   This shows credits used, the last and next poll, and today's polling times.
+   This shows credits used, the last and next poll, today's polling times, and when SolarEdge last had data
+   (**Last data**). If that line says **NO DATA FROM SOLAREDGE**, see
+   [When SolarEdge stops sending data](#when-solaredge-stops-sending-data).
 
 3. **The log.** Paste and press **Enter** (shows the last 20 lines of today's log):
 
@@ -872,6 +900,7 @@ Get-Service SolarEdgeUploader
 | `test`: `SolarEdge FAILED: … 403` | The application doesn't have both scopes (**SITE_DATA** and **DEVICE_DATA**), or it's *Fleet* instead of *Site Access*, or you're not the site owner. Fix the application (Part 2) and run `authorize` again. |
 | `install-service.ps1`: *"No SolarEdge authorisation yet"* | Do Part 8 first. |
 | Service shows **Stopped** shortly after starting | Look at the log (Part 12, step 3). *"No SolarEdge authorisation found"*: do Part 8, then `Start-Service SolarEdgeUploader`. |
+| Log or Event Log: *"SolarEdge has had no data since …"*, or `status` says **NO DATA FROM SOLAREDGE** | SolarEdge isn't getting anything from your inverter. Check the mySolarEdge app for errors such as "Site not communicating", check the inverter (is it on? has its circuit breaker tripped?) and its network connection, and your internet. The program fills in the gap by itself once data is back. See [When SolarEdge stops sending data](#when-solaredge-stops-sending-data). |
 | Nothing new on PVOutput at night | Normal: no sun, no polls. The first poll is 15–30 minutes after sunrise. |
 | PVOutput's daily total is a little different from the SolarEdge app (for example 21,091 Wh vs 21.0 kWh) | Normal: the app shows one decimal place. Within 0.1 kWh is a match (see Part 12, step 6). |
 | PVOutput is 15–30 minutes behind the SolarEdge app | Normal: SolarEdge provides data in 15-minute blocks, and each block is uploaded at the first poll after it ends. It's at most 15 minutes when polls land on block boundaries. |
@@ -987,6 +1016,8 @@ service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDir
 | `Budget.CountTokenRefreshes` | `false` | Treat a token refresh (every 2 hours while polling) as costing a credit. They didn't as of December 2026; if refreshes start showing in the console's credit usage, set this to `true` and the planner reserves credits for them. |
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
 | `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
+| `Budget.NoDataWarningHours` | `3` | Hours of daylight with no new inverter data before it's treated as an outage: a warning (log and Windows Event Log) and slower polling. 1–24. See [When SolarEdge stops sending data](#when-solaredge-stops-sending-data). |
+| `Budget.OutagePollMinutes` | `60` | How often to check SolarEdge during an outage. From `MinPollMinutes` to 240. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |
 | `Location.Latitude` / `Longitude` | — | Used to work out sunrise and sunset locally (no API calls). Required. |
 | `Location.DaylightPaddingMinutes` | `30` | Data is fetched from this long before sunrise to this long after sunset (0–180). |
