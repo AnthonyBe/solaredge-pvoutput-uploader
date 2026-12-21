@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Documentation
+- README: SolarEdge's *"We couldn't verify your account"* error at `authorize` means an installer account (common
+  for DIY installs) or the developer account was used. Added how to set up a homeowner login, a note in Part 8, and a
+  troubleshooting row ([#20](https://github.com/AnthonyBe/solaredge-pvoutput-uploader/issues/20)).
 - README: the Settings table is grouped by `uploader.json` section (SolarEdge, PvOutput, Budget, Location, top
   level), with a note on how `Section.Key` maps to the file.
 
