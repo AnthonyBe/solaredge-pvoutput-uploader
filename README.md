@@ -191,16 +191,17 @@ processor*.
 >
 > **Installed the system yourself?** If you registered with SolarEdge as an *installer* to commission your own system
 > (common for DIY installs), your login is an **installer account**, and it can't approve this program. SolarEdge's
-> sign-in page (Part 8) will show *"We couldn't verify your account. Please try again or contact support."* The same
-> happens if you sign in with the developer account. You need a **homeowner** login for the site:
+> sign-in page (Part 8) will show *"We couldn't verify your account. Please try again or contact support."* You need
+> a separate **homeowner** login that is the site's owner:
 >
-> 1. From your installer account in the monitoring portal, add a site owner/user for your site **using a different
+> 1. From your installer account in the monitoring portal, add a **site owner** for your site **using a different
 >    email address** from your installer login. If you can't find where to do this, SolarEdge support can set it up.
 > 2. Sign in once with the new login (in the mySolarEdge app or at monitoring.solaredge.com) to check that it can see
 >    the site.
 > 3. Use that new login in Part 8.
 >
-> Your developer account and application (Part 2) can stay as they are.
+> Your developer account and application (Part 2) can stay as they are, even if you created them with your installer
+> login: only the login used in Part 8 has to be the homeowner one.
 
 ---
 
@@ -558,8 +559,8 @@ This is the one-time approval explained in [Why setup includes a "developer acco
    *waiting* for SolarEdge.
    - If no browser opens, copy the whole address PowerShell printed (it starts with
      `https://connect.solaredge.com/authorize?`) and paste it into your browser.
-3. In the browser, sign in with your **mySolarEdge** email and password: the site owner's **homeowner** login, the
-   one you use to see your system in the app. Not an installer login, and not the developer account (see
+3. In the browser, sign in with the site owner's **homeowner** mySolarEdge login: the email and password you use to
+   see your system in the mySolarEdge app. Don't use an installer login (see
    [Installed the system yourself?](#before-you-start-what-you-need) if you set the system up yourself).
 4. If you own more than one site, choose the one to connect.
 5. SolarEdge shows a consent screen naming your application (for example "PVOutput Uploader"). Click **Approve**.
@@ -907,7 +908,7 @@ Get-Service SolarEdgeUploader
 | `authorize`: *"Couldn't restrict … to Administrators and SYSTEM"* | PowerShell isn't running as administrator. Close it and reopen it **as administrator** (Part 5). |
 | `authorize`: the browser shows *"This site can't be reached"* or an error at `localhost:8765` after approving | Common and expected (see the note in Part 8). Follow [If step 6 didn't happen](#if-step-6-didnt-happen). |
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
-| `authorize`: SolarEdge's page says *"We couldn't verify your account. Please try again or contact support."* | You signed in with an **installer** account (common if you installed the system yourself) or the developer account. Site Access needs a **homeowner** login for the site. See *Installed the system yourself?* in [Before you start](#before-you-start-what-you-need). Recreating the application, clearing cookies or trying another browser won't help. |
+| `authorize`: SolarEdge's page says *"We couldn't verify your account. Please try again or contact support."* | You signed in with an **installer** login (common if you installed the system yourself). Site Access needs the site owner's **homeowner** login, the one you use in the mySolarEdge app. See *Installed the system yourself?* in [Before you start](#before-you-start-what-you-need). Recreating the application, clearing cookies or trying another browser won't help. |
 | SolarEdge sign-in says your login can't approve, or you can't see your site | You're not the site **owner**. See the note in [Before you start](#before-you-start-what-you-need). |
 | SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The Redirect URI in your SolarEdge application and in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
 | `test`: `PVOutput FAILED: … 401` | The PVOutput **API Key** or **System Id** in `uploader.json` is wrong, or API Access isn't enabled (Part 1). |
