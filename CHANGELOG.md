@@ -1,8 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — 2026-12-23
+
+### Credits from SolarEdge, not an estimate (API 2.3.0)
+- Before every poll, the service reads the account's credit balance from SolarEdge's new `GET /accounts/credits`.
+  It's free, and it includes any other apps on the same developer account and any credits from a plan upgrade.
+  Planning uses SolarEdge's used count, allocation and cycle dates instead of the local count, `MonthlyCredits` and
+  `BillingCycleDay`. The local count is only a fallback if the balance can't be read.
+- The credit cycle rolls over at the exact time SolarEdge renews credits. After the limit is reached, polling resumes
+  then, not at local midnight on the cycle day.
+- Overage is never used: the service stops at your plan's allocation even if your account allows billed overage, and
+  warns once if overage is switched on.
+- The log points out once if `Budget.Tier`, `MonthlyCredits` or `BillingCycleDay` disagree with SolarEdge, and logs
+  the balance once a day (with SolarEdge's projected run-out date).
+- `status` and `test` show SolarEdge's balance and when credits renew.
+- A 429 from a key with a monthly limit (`x-ratelimit-remaining-month: 0`) is now recognised as the credit limit.
+
+### Dependencies
+- Microsoft.Extensions.Hosting, Hosting.WindowsServices, Logging.Abstractions and System.Security.Cryptography.
+  ProtectedData 10.0.15 → 10.0.16 (#19).
 
 ### Documentation
+- README: credits section, settings, Part 2 (the credit cycle day is now optional) and `test` output updated for
+  SolarEdge's credit balance.
 - README: SolarEdge's *"We couldn't verify your account"* error at `authorize` means an installer login was used
   (common for DIY installs). Added how to set up a homeowner login, a note in Part 8, and a
   troubleshooting row ([#20](https://github.com/AnthonyBe/solaredge-pvoutput-uploader/issues/20)).

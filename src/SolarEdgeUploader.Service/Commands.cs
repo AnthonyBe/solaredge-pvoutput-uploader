@@ -17,6 +17,10 @@ public static class Commands
         {
             var now = app.Time.GetUtcNow();
             var range = new TimeWindow(TelemetryParser.AlignToQuarterHour(now - TimeSpan.FromHours(2)), now);
+            if (await app.Credits.SyncAsync(CancellationToken.None) is { } balance)
+                Console.WriteLine($"SolarEdge credits OK: {app.Credits.Summary(balance)}.");
+            else
+                Console.WriteLine("SolarEdge credit balance: not available, so credits are counted locally (see the log line above).");
             Console.WriteLine($"Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit; {app.Ledger.Used} used this cycle)...");
             var json = await app.SolarEdge.GetInverterTelemetryAsync(range, app.Options.SolarEdge.InverterSerials, CancellationToken.None);
             var buckets = TelemetryParser.ParseInverters(json, app.Options.SolarEdge.InverterSerials);
@@ -76,21 +80,31 @@ public static class Commands
         return true;
     }
 
-    public static int Status(AppServices app)
+    public static async Task<int> StatusAsync(AppServices app)
     {
         var now = app.Time.GetUtcNow();
         var zone = app.Days.Zone;
         var limits = app.Options.Budget.Limits;
-        app.Ledger.Roll(app.Days.LocalDate(now));
+        app.Ledger.Roll(app.Days.LocalDate(now), now);
+        var balance = app.SiteId is not null ? await app.Credits.SyncAsync(CancellationToken.None) : null;
         var plan = app.Planner.Plan(now, app.Ledger, app.Coverage.LastGenerationDataUtc);
         StoredTokens? tokens = null;
         string? tokenProblem = null;
         try { tokens = app.Tokens.Load(); }
         catch (ReauthorizationRequiredException e) { tokenProblem = e.Message; }
 
-        Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min)");
-        Console.WriteLine($"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)}");
-        Console.WriteLine($"Credits used:      {app.Ledger.Used} of {app.Planner.PlannedCredits} planned ({app.Ledger.TokenRefreshes} token refreshes){(app.Ledger.LimitReached ? "  LIMIT REACHED" : "")}");
+        Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min) in uploader.json");
+        if (balance is not null)
+        {
+            Console.WriteLine($"SolarEdge says:    {app.Credits.Summary(balance)}");
+            Console.WriteLine($"Billing cycle:     {Local(balance.CycleStartUtc, zone)} to {Local(balance.CycleEndUtc, zone)} (from SolarEdge)");
+        }
+        else
+        {
+            Console.WriteLine("SolarEdge says:    (credit balance not available; counting credits locally)");
+            Console.WriteLine($"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)} (from Budget.BillingCycleDay)");
+        }
+        Console.WriteLine($"Credits used:      {app.Ledger.Used} of {app.Planner.PlannedCreditsFor(app.Ledger)} planned{(app.Ledger.LimitReached ? "  LIMIT REACHED" : "")}");
         Console.WriteLine($"Last poll:         {Local(app.Ledger.LastPollUtc, zone)}");
         Console.WriteLine($"Next poll:         {Local(plan.NextPollUtc, zone)} ({plan.Reason})");
         Console.WriteLine($"Generation up to:  {Local(app.Coverage.GenerationCoveredUntilUtc, zone)}");

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using SolarEdgeUploader.Core.Budget;
 using SolarEdgeUploader.Core.Config;
@@ -31,11 +32,17 @@ public interface ISolarEdgeApi
 
     /// <summary>QUARTER_HOUR meter telemetry for a range of at most 12 hours.</summary>
     Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct);
+
+    /// <summary>
+    /// The developer account's credit balance (free). Null if SolarEdge has no balance for the account (404). Throws
+    /// <see cref="SolarEdgeApiException"/> on other failures.
+    /// </summary>
+    Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct) => Task.FromResult<CreditBalance?>(null);
 }
 
 /// <summary>
-/// SolarEdge ONE Basic Monitoring API (v2). Every successful call costs one credit and is recorded in the ledger;
-/// failed calls are free. Calls are paced under the tier's calls-per-minute ceiling.
+/// SolarEdge ONE Basic Monitoring API (v2). Every successful telemetry call costs one credit and is recorded in the
+/// ledger; failed calls and the credit balance are free. Calls are paced under the tier's calls-per-minute ceiling.
 /// </summary>
 public sealed class SolarEdgeClient(
     HttpClient http,
@@ -57,6 +64,54 @@ public sealed class SolarEdgeClient(
             : $"inverters/{string.Join(',', serials.Select(Uri.EscapeDataString))}/telemetry", range, ct);
 
     public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) => GetAsync("meters/telemetry", range, ct);
+
+    public async Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct)
+    {
+        var refreshedFor401 = false;
+        while (true)
+        {
+            var (token, _) = await oauth.GetAccessTokenAsync(forceRefresh: false, ct);
+            await limiter.WaitAsync(ct);   // free, but it still counts toward the calls-per-minute limit
+            using var request = new HttpRequestMessage(HttpMethod.Get, OAuthClient.RequireHttps(new Uri($"{options.ApiBaseUrl.TrimEnd('/')}/accounts/credits")));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            HttpResponseMessage resp;
+            try
+            {
+                resp = await http.SendAsync(request, ct);
+            }
+            catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
+            {
+                throw new SolarEdgeApiException(null, $"SolarEdge accounts/credits: {e.Message}");
+            }
+
+            using (resp)
+            {
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    try
+                    {
+                        return JsonSerializer.Deserialize<CreditBalance>(body)
+                               ?? throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an empty body");
+                    }
+                    catch (JsonException e)
+                    {
+                        throw new SolarEdgeApiException(resp.StatusCode, $"Unexpected SolarEdge accounts/credits response: {e.Message}");
+                    }
+                }
+                if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && !refreshedFor401)
+                {
+                    refreshedFor401 = true;
+                    await oauth.GetAccessTokenAsync(forceRefresh: true, ct);
+                    continue;
+                }
+                throw new SolarEdgeApiException(resp.StatusCode, $"SolarEdge accounts/credits returned {(int)resp.StatusCode}: {Truncate(body)}");
+            }
+        }
+    }
 
     private async Task<string> GetAsync(string path, TimeWindow range, CancellationToken ct)
     {
@@ -104,9 +159,11 @@ public sealed class SolarEdgeClient(
 
                 if (resp.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    // Docs: remaining-minute 0 = per-minute rate limit (wait, retry); > 0 = monthly credit limit (stop).
-                    var remaining = Header(resp, "x-ratelimit-remaining-minute");
-                    var isCreditLimit = (remaining is { } r && int.TryParse(r, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0)
+                    // Tier keys (docs): remaining-minute 0 = per-minute rate limit (wait, retry); > 0 = monthly credit
+                    // limit (stop). Keys with a monthly limit (API 2.1.0 docs) send remaining-month and
+                    // remaining-second instead: remaining-month 0 = monthly limit.
+                    var isCreditLimit = HeaderInt(resp, "x-ratelimit-remaining-minute") > 0
+                                        || HeaderInt(resp, "x-ratelimit-remaining-month") == 0
                                         || body.Contains("credit limit", StringComparison.OrdinalIgnoreCase);
                     if (isCreditLimit)
                     {
@@ -142,6 +199,9 @@ public sealed class SolarEdgeClient(
 
     private static string? Header(HttpResponseMessage resp, string name) =>
         resp.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault() : null;
+
+    private static int? HeaderInt(HttpResponseMessage resp, string name) =>
+        Header(resp, name) is { } v && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : null;
 
     internal static string Format(DateTimeOffset t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 

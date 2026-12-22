@@ -58,13 +58,14 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             "SolarEdge → PVOutput uploader {Version} started. Site {Site}. Tier {Tier}: {Credits} credits/month, {Cpm} calls/min; planning to use {Planned}. PVOutput system {System}, {Interval}-minute statuses{Dry}.",
             typeof(UploaderWorker).Assembly.GetName().Version?.ToString(3), app.SiteId, o.Budget.Tier, o.Budget.Limits.MonthlyCredits, o.Budget.Limits.CallsPerMinute,
             app.Planner.PlannedCredits, o.PvOutput.SystemId, o.PvOutput.StatusIntervalMinutes, o.PvOutput.DryRun ? " (DRY RUN)" : "");
+        await app.Credits.SyncAsync(stoppingToken);
 
         var pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;
 
         while (!stoppingToken.IsCancellationRequested)
         {
             var now = app.Time.GetUtcNow();
-            app.Ledger.Roll(app.Days.LocalDate(now));
+            app.Ledger.Roll(app.Days.LocalDate(now), now);
             var plan = app.Planner.Plan(now, app.Ledger, app.Coverage.LastGenerationDataUtc);
             if (plan.NextPollUtc > now)
                 logger.LogInformation("Next SolarEdge poll {When} ({Reason})",
@@ -83,10 +84,12 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             if (stoppingToken.IsCancellationRequested) break;
             if (plan.BudgetExhausted) continue;   // re-plan: the cycle has rolled over
 
-            // Re-plan on waking: credits, the cycle or the final-poll reserve may have changed while waiting. Only poll
-            // if the poll is still due now, and only spend what the planner allows.
+            // Re-plan on waking: credits, the cycle or the final-poll reserve may have changed while waiting. SolarEdge's
+            // balance is read first (free), so the plan uses its figures. Only poll if the poll is still due now, and only
+            // spend what the planner allows.
             var wokeAt = app.Time.GetUtcNow();
-            app.Ledger.Roll(app.Days.LocalDate(wokeAt));
+            app.Ledger.Roll(app.Days.LocalDate(wokeAt), wokeAt);
+            await app.Credits.SyncAsync(stoppingToken);
             var due = app.Planner.Plan(wokeAt, app.Ledger, app.Coverage.LastGenerationDataUtc);
             if (due.BudgetExhausted || due.NextPollUtc > wokeAt) continue;
 
@@ -106,6 +109,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             catch (CreditLimitReachedException e)
             {
                 logger.LogError("{Message}", e.Message);
+                await app.Credits.SyncAsync(stoppingToken);   // free even now: gives the exact time credits renew
                 pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;   // ranges fetched before the limit
                 continue;
             }

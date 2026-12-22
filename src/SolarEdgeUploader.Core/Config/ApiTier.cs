@@ -18,4 +18,14 @@ public sealed record TierLimits(int MonthlyCredits, int CallsPerMinute)
         ApiTier.BusinessPro => new(400_000, 100),
         _ => new(2_000, 10), // Custom: overridden by MonthlyCredits / CallsPerMinute (validated)
     };
+
+    /// <summary>The tier named by SolarEdge's credit balance (for example <c>BUSINESS_STARTER</c>), or null if unknown.</summary>
+    public static ApiTier? Parse(string? solarEdgeTier) => solarEdgeTier?.Trim().ToUpperInvariant() switch
+    {
+        "FREE" => ApiTier.Free,
+        "BUSINESS_STARTER" => ApiTier.BusinessStarter,
+        "BUSINESS_GROWTH" => ApiTier.BusinessGrowth,
+        "BUSINESS_PRO" => ApiTier.BusinessPro,
+        _ => null,
+    };
 }

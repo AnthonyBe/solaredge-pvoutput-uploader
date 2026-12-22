@@ -34,7 +34,7 @@ public sealed class UploaderEngine(
     {
         var callCap = Math.Min(options.Budget.MaxCallsPerPoll, maxCalls ?? int.MaxValue);
         var now = time.GetUtcNow();
-        ledger.Roll(days.LocalDate(now));
+        ledger.Roll(days.LocalDate(now), now);
         var calls = 0;
         var bucketCount = 0;
         StartDueRefetches(now);
@@ -55,7 +55,7 @@ public sealed class UploaderEngine(
         {
             foreach (var (range, meters) in work)
             {
-                if (calls + 1 > callCap || ledger.Used + 1 > options.Budget.Limits.MonthlyCredits)
+                if (calls + 1 > callCap || ledger.Used + 1 > ledger.Allocated(options.Budget.Limits.MonthlyCredits))
                 {
                     ledger.RecordPoll(now);
                     logger.LogInformation("Made {Calls} SolarEdge calls this poll; the rest of the backlog is fetched on later polls", calls);

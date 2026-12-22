@@ -71,6 +71,7 @@ public sealed class AppServices : IDisposable
         Coverage = new CoverageState(Path.Combine(siteDir, "coverage.json"));
         Sent = new SentLog(Path.Combine(pvoDir, "sent.json"));
         Planner = new PollPlanner(options.Budget, options.SolarEdge, Days);
+        Credits = new CreditSync(SolarEdge, Ledger, options.Budget, Days, time, loggers.CreateLogger("SolarEdge"));
         Slots = new SlotBuilder(Days, options.PvOutput.StatusIntervalMinutes, options.SolarEdge.UploadVoltage, options.SolarEdge.UploadConsumption);
         Uploader = new StatusUploader(PvOutput, Sent, options.PvOutput, time, loggers.CreateLogger("PVOutput"));
         Engine = new UploaderEngine(options, SolarEdge, Buckets, Coverage, new CoveragePlanner(Days, options.Budget, options.PvOutput),
@@ -96,6 +97,7 @@ public sealed class AppServices : IDisposable
     public CoverageState Coverage { get; }
     public SentLog Sent { get; }
     public PollPlanner Planner { get; }
+    public CreditSync Credits { get; }
     public SlotBuilder Slots { get; }
     public StatusUploader Uploader { get; }
     public UploaderEngine Engine { get; }
