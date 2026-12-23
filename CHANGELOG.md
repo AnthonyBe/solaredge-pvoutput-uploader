@@ -1,8 +1,51 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — 2026-12-23
+
+### Credits from SolarEdge, not an estimate (API 2.3.0)
+- Before every poll, the service reads the account's credit balance from SolarEdge's new `GET /accounts/credits`.
+  It's free, and it includes any other apps on the same developer account and any credits from a plan upgrade.
+  Planning uses SolarEdge's used count, allocation and cycle dates instead of the local count, `MonthlyCredits` and
+  `BillingCycleDay`. The local count is only a fallback if the balance can't be read.
+- The credit cycle rolls over at the exact time SolarEdge renews credits. After the limit is reached, polling resumes
+  then, not at local midnight on the cycle day.
+- Overage is never used: the service stops at your plan's allocation even if your account allows billed overage, and
+  warns once if overage is switched on.
+- The log points out once if `Budget.Tier`, `MonthlyCredits` or `BillingCycleDay` disagree with SolarEdge, and logs
+  the balance once a day (with SolarEdge's projected run-out date).
+- `status` and `test` show SolarEdge's balance and when credits renew.
+- A 429 from a key with a monthly limit (`x-ratelimit-remaining-month: 0`) is now recognised as the credit limit.
+
+### Logging
+- Catching up after the program was off is now clear in the log: the goal, what each poll fetched, which PVOutput
+  statuses were accepted (first and last time), how far it has got, the next step and when, about when the last poll is, and
+  *"Caught up"* once everything has been fetched and uploaded. `status` has a **Catching up** line. See
+  *Following a catch-up in the log* in the README.
+- Log lines about something still to come (next poll, retries, paused uploads, fetching a gap again) say when.
+- When the hourly PVOutput request limit pauses uploads, the log says so once, with the time they continue, instead of
+  a warning every 5 minutes.
+- The log records *"Service stopping"* when the service is stopped or restarted normally, so a crash or power cut (a
+  new start without that line before it) is easy to tell apart.
+
+### Fixed
+- Catching up is no longer mistaken for a SolarEdge outage. 0.1.5 logged *"no inverter data … checking every 60 min
+  until it's back"* and polled only once an hour until it had caught up.
+- Running `install-service.ps1` when the service already exists (for example after moving the data folder) no longer
+  fails with *"Updating the service failed (exit code 1639)"* and leaves the service stopped.
+
+### Windows on Arm
+- Windows 11 on Arm is supported, using the normal download. Every release is now tested as an installed service on
+  both x64 and Arm.
+
+### Dependencies
+- Microsoft.Extensions.Hosting, Hosting.WindowsServices, Logging.Abstractions and System.Security.Cryptography.
+  ProtectedData 10.0.15 → 10.0.16 (#19).
 
 ### Documentation
+- README: the steps for creating the SolarEdge application follow SolarEdge's page from top to bottom, including the
+  required redirect URL label and the **Submit** and **Done** buttons.
+- README: credits section, settings, Part 2 (the credit cycle day is now optional) and `test` output updated for
+  SolarEdge's credit balance.
 - README: SolarEdge's *"We couldn't verify your account"* error at `authorize` means an installer login was used
   (common for DIY installs). Added how to set up a homeowner login, a note in Part 8, and a
   troubleshooting row ([#20](https://github.com/AnthonyBe/solaredge-pvoutput-uploader/issues/20)).

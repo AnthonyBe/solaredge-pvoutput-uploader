@@ -4,7 +4,15 @@ using SolarEdgeUploader.Core.Config;
 namespace SolarEdgeUploader.Core.Upload;
 
 /// <summary>Outcome of one upload pass.</summary>
-public sealed record UploadSummary(int Sent, int Rejected, int Pending, string? StoppedBecause)
+/// <param name="FirstSent">Oldest status PVOutput accepted in this pass, as local "yyyy-MM-dd HH:mm"; null if none.</param>
+/// <param name="LastSent">Newest status PVOutput accepted in this pass.</param>
+/// <param name="FirstPending">Oldest status still waiting, if known.</param>
+/// <param name="RetryAtUtc">When to try the pending statuses again; null if there are none.</param>
+/// <param name="DoneByUtc">
+/// Set only when the program's own hourly cap paused the upload: about when everything now pending will have been sent.
+/// </param>
+public sealed record UploadSummary(int Sent, int Rejected, int Pending, string? StoppedBecause, string? FirstSent = null, string? LastSent = null,
+    string? FirstPending = null, DateTimeOffset? RetryAtUtc = null, DateTimeOffset? DoneByUtc = null)
 {
     public bool HasPending => Pending > 0;
 }
@@ -24,6 +32,9 @@ public sealed record UploadSummary(int Sent, int Rejected, int Pending, string? 
 /// </remarks>
 public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptions options, TimeProvider time, ILogger logger)
 {
+    /// <summary>How soon to try again after PVOutput couldn't take an upload.</summary>
+    public static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(5);
+
     private readonly Queue<DateTimeOffset> _requests = new();
     private readonly Dictionary<string, string> _dryRunShown = [];
     private List<List<string>> _carryOver = [];
@@ -45,7 +56,9 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
         var queue = new Queue<List<string>>(BuildBatches(pending));
         _carryOver = [];
 
-        int sentCount = 0, rejected = 0, unconfirmed = 0;
+        int sentCount = 0, rejected = 0;
+        var unconfirmed = new List<string>();
+        string? firstKey = null, lastKey = null;
         while (queue.Count > 0)
         {
             var batch = queue.Peek();
@@ -54,12 +67,12 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
                 logger.LogInformation("DRY RUN >>> {Entries}", string.Join(';', batch));
                 batch.ForEach(e => _dryRunShown[SentLog.KeyOf(e)] = e);
                 queue.Dequeue();
-                sentCount += batch.Count;
+                CountSent(batch);
                 continue;
             }
 
             if (!TryTakeRequestSlot())
-                return Stop("PVOutput hourly request limit reached");
+                return StopAtHourlyCap();
 
             logger.LogInformation(">>> {Entries}", string.Join(';', batch));
             var result = await api.AddBatchStatusAsync(batch, ct);
@@ -73,12 +86,12 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
                     queue.Dequeue();
                     var confirmed = batch.Where(e => result.Accepted.ContainsKey(SentLog.KeyOf(e))).ToList();
                     if (confirmed.Count > 0) sent.MarkSent(confirmed);
-                    sentCount += confirmed.Count;
+                    CountSent(confirmed);
                     var missing = batch.Count - confirmed.Count;
                     if (missing > 0)
                     {
-                        unconfirmed += missing;
-                        logger.LogWarning("PVOutput didn't confirm {Missing} of {Count} statuses; they'll be sent again later", missing, batch.Count);
+                        unconfirmed.AddRange(batch.Except(confirmed));
+                        logger.LogWarning("PVOutput didn't confirm {Missing} of {Count} statuses; they stay pending", missing, batch.Count);
                     }
                     if (confirmed.Count == 0) return Stop("PVOutput's reply didn't confirm any status");
                     break;
@@ -113,16 +126,50 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
             }
         }
 
-        return new UploadSummary(sentCount, rejected, unconfirmed, null);
+        return Summary(null) with { RetryAtUtc = unconfirmed.Count > 0 ? time.GetUtcNow() + RetryDelay : null };
+
+        void CountSent(List<string> entries)
+        {
+            sentCount += entries.Count;
+            foreach (var key in entries.Select(SentLog.KeyOf))
+            {
+                if (firstKey is null || string.CompareOrdinal(key, firstKey) < 0) firstKey = key;
+                if (lastKey is null || string.CompareOrdinal(key, lastKey) > 0) lastKey = key;
+            }
+        }
+
+        UploadSummary Summary(string? why)
+        {
+            var left = queue.SelectMany(b => b).Concat(unconfirmed).ToList();
+            return new UploadSummary(sentCount, rejected, left.Count, why, Readable(firstKey), Readable(lastKey),
+                Readable(left.Select(SentLog.KeyOf).Min(StringComparer.Ordinal)));
+        }
 
         UploadSummary Stop(string why)
         {
             _carryOver = queue.ToList();
-            var left = queue.Sum(b => b.Count) + unconfirmed;
-            logger.LogWarning("Upload paused with {Pending} statuses pending: {Reason}", left, why);
-            return new UploadSummary(sentCount, rejected, left, why);
+            return Summary(why) with { RetryAtUtc = time.GetUtcNow() + RetryDelay };
+        }
+
+        // Waits until enough of the hour's requests have expired to send the rest (or a full hour's worth) in one go, but
+        // never much longer than for the first, in case they're spread out and the oldest day is about to be too old.
+        UploadSummary StopAtHourlyCap()
+        {
+            var cap = options.MaxRequestsPerHour;
+            var batches = queue.Count + (unconfirmed.Count + options.BatchSize - 1) / options.BatchSize;
+            var enough = _requests.ElementAt(Math.Min(batches, cap) - 1);
+            var latest = _requests.Peek() + RetryDelay;
+            var retryAt = (enough < latest ? enough : latest) + TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
+            return Stop($"this hour's {cap} PVOutput requests are used up (PvOutput.MaxRequestsPerHour)") with
+            {
+                RetryAtUtc = retryAt,
+                DoneByUtc = enough + TimeSpan.FromHours(1 + (batches - 1) / cap) + TimeSpan.FromSeconds(1),
+            };
         }
     }
+
+    /// <summary>"yyyyMMdd,HH:mm" as "yyyy-MM-dd HH:mm", the way the rest of the log shows times.</summary>
+    private static string? Readable(string? key) => key is { Length: 14 } ? $"{key[..4]}-{key[4..6]}-{key[6..8]} {key[9..]}" : key;
 
     /// <summary>
     /// Batches in strict time order. Entries from a batch split on an earlier pass (still pending in their current

@@ -22,14 +22,17 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
     /// <summary>Credits each regular poll costs: inverter telemetry, plus meter telemetry if consumption is on.</summary>
     public int CreditsPerPoll => solarEdge.UploadConsumption ? 2 : 1;
 
-    /// <summary>Credits planned for this cycle (allowance × BudgetFraction).</summary>
+    /// <summary>Credits planned for this cycle from uploader.json alone (allowance × BudgetFraction).</summary>
     public int PlannedCredits => (int)Math.Floor(budget.Limits.MonthlyCredits * budget.BudgetFraction);
+
+    /// <summary>Credits planned for this cycle: SolarEdge's allocation (once synced, else the configured one) × BudgetFraction.</summary>
+    public int PlannedCreditsFor(CreditLedger ledger) => (int)Math.Floor(ledger.Allocated(budget.Limits.MonthlyCredits) * budget.BudgetFraction);
 
     /// <param name="lastDataUtc">End of the newest inverter data received, to back off during an outage.</param>
     public PollPlan Plan(DateTimeOffset nowUtc, CreditLedger ledger, DateTimeOffset? lastDataUtc = null)
     {
-        var cycleEnd = daylight.LocalMidnight(ledger.NextCycleStart);
-        var left = PlannedCredits - ledger.Used;
+        var cycleEnd = ledger.CycleEndUtc(daylight.LocalMidnight);
+        var left = PlannedCreditsFor(ledger) - ledger.Used;
         var min = TimeSpan.FromMinutes(budget.MinPollMinutes);
         var max = TimeSpan.FromMinutes(budget.MaxPollMinutes);
 
@@ -37,11 +40,12 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         {
             var resume = NextWindowStart(cycleEnd) ?? cycleEnd;
             var why = ledger.LimitReached ? "SolarEdge reported the monthly credit limit" : "this cycle's planned credits are used up";
-            return new PollPlan(resume, TimeSpan.Zero, Math.Max(left, 0), true, string.Create(CultureInfo.InvariantCulture, $"{why}; resuming when credits reset on {ledger.NextCycleStart:yyyy-MM-dd}"));
+            return new PollPlan(resume, TimeSpan.Zero, Math.Max(left, 0), true, string.Create(CultureInfo.InvariantCulture, $"{why}; resuming when credits reset on {daylight.ToLocal(cycleEnd):yyyy-MM-dd HH:mm}"));
         }
 
         var pollingTime = PollingTimeBetween(nowUtc, cycleEnd);
-        var reserveForRefreshes = budget.CountTokenRefreshes ? (int)Math.Ceiling(pollingTime.TotalHours / 2) : 0;
+        // Only while counting locally: when SolarEdge's balance is being read, whatever refreshes cost is already in it.
+        var reserveForRefreshes = budget.CountTokenRefreshes && !ledger.BalanceAvailable ? (int)Math.Ceiling(pollingTime.TotalHours / 2) : 0;
         var reserveForFinalPolls = budget.EffectiveDaylightOnly ? FinalPollsBetween(nowUtc, cycleEnd) * CreditsPerPoll : 0;
         var affordablePolls = Math.Max(1, (left - reserveForRefreshes - reserveForFinalPolls) / CreditsPerPoll);
         var raw = TimeSpan.FromMinutes(Math.Ceiling(pollingTime.TotalMinutes / affordablePolls));
@@ -53,7 +57,7 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
             if (interval < backoff) interval = backoff;
             var since = TimeZoneInfo.ConvertTime(lastDataUtc!.Value, daylight.Zone);
             everyText = string.Create(CultureInfo.InvariantCulture,
-                $"no inverter data from SolarEdge since {since:yyyy-MM-dd HH:mm}; checking every {interval.TotalMinutes:F0} min until it's back");
+                $"no inverter data from SolarEdge since {since:yyyy-MM-dd HH:mm}; checking every {interval.TotalMinutes:F0} min to save credits");
         }
 
         var last = ledger.LastPollUtc;
@@ -145,6 +149,21 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         for (var d = daylight.LocalDate(from); daylight.LocalMidnight(d) < until; d = d.AddDays(1))
             count += daylight.PollingWindows(d, budget.EffectiveDaylightOnly).Count(w => w.End > from && w.End <= until && !IsContinued(w));
         return count;
+    }
+
+    /// <summary>About when the poll <paramref name="more"/> polls after <paramref name="poll"/> will be, at the same interval.</summary>
+    public DateTimeOffset EstimatePoll(DateTimeOffset poll, TimeSpan interval, int more)
+    {
+        if (interval <= TimeSpan.Zero) interval = TimeSpan.FromMinutes(budget.MinPollMinutes);
+        for (var i = 0; i < more; i++)
+        {
+            var next = poll + interval;
+            if (WindowContaining(next) is null && WindowContaining(poll) is { } window)
+                poll = FinalPollFor(window);   // the day's last regular poll is followed by its final poll
+            else
+                poll = NextWindowStart(next) ?? next;
+        }
+        return poll;
     }
 
     /// <summary>The first moment at or after <paramref name="from"/> that falls inside a polling window.</summary>

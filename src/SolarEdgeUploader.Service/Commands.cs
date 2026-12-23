@@ -17,7 +17,7 @@ public static class Commands
         {
             var now = app.Time.GetUtcNow();
             var range = new TimeWindow(TelemetryParser.AlignToQuarterHour(now - TimeSpan.FromHours(2)), now);
-            Console.WriteLine($"Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit; {app.Ledger.Used} used this cycle)...");
+            Console.WriteLine("Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit)...");
             var json = await app.SolarEdge.GetInverterTelemetryAsync(range, app.Options.SolarEdge.InverterSerials, CancellationToken.None);
             var buckets = TelemetryParser.ParseInverters(json, app.Options.SolarEdge.InverterSerials);
             Console.WriteLine($"SolarEdge OK: {buckets.Count} 15-minute values.");
@@ -40,6 +40,13 @@ public static class Commands
             Console.Error.WriteLine($"SolarEdge FAILED: {(e is TaskCanceledException ? "timed out" : e.Message)}");
             ok = false;
         }
+
+        // After the read above, which has renewed (and saved) the access token if it needed to. Never refreshes here, and
+        // still tried if that read failed, since a used-up allowance is one reason it might.
+        if (app.SiteId is not null)
+            Console.WriteLine(await app.Credits.SyncAsync(CancellationToken.None, allowTokenRefresh: false) is { } balance
+                ? $"SolarEdge credits OK: {app.Credits.Summary(balance)}."
+                : "SolarEdge credit balance: not available, so credits are counted locally (see the log line above).");
 
         return ok ? 0 : 1;
     }
@@ -76,26 +83,42 @@ public static class Commands
         return true;
     }
 
-    public static int Status(AppServices app)
+    public static async Task<int> StatusAsync(AppServices app)
     {
         var now = app.Time.GetUtcNow();
         var zone = app.Days.Zone;
         var limits = app.Options.Budget.Limits;
-        app.Ledger.Roll(app.Days.LocalDate(now));
-        var plan = app.Planner.Plan(now, app.Ledger, app.Coverage.LastGenerationDataUtc);
+        app.Ledger.Roll(app.Days.LocalDate(now), now);
+        var balance = app.SiteId is not null ? await app.Credits.SyncAsync(CancellationToken.None, allowTokenRefresh: false) : null;
+        var plan = app.Planner.Plan(now, app.Ledger, app.Engine.LastDataForOutageCheck());
         StoredTokens? tokens = null;
         string? tokenProblem = null;
         try { tokens = app.Tokens.Load(); }
         catch (ReauthorizationRequiredException e) { tokenProblem = e.Message; }
 
-        Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min)");
-        Console.WriteLine($"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)}");
-        Console.WriteLine($"Credits used:      {app.Ledger.Used} of {app.Planner.PlannedCredits} planned ({app.Ledger.TokenRefreshes} token refreshes){(app.Ledger.LimitReached ? "  LIMIT REACHED" : "")}");
+        Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min) in uploader.json");
+        if (balance is not null)
+        {
+            Console.WriteLine($"SolarEdge says:    {app.Credits.Summary(balance)}");
+            Console.WriteLine($"Billing cycle:     {Local(balance.CycleStartUtc, zone)} to {Local(balance.CycleEndUtc, zone)} (from SolarEdge)");
+        }
+        else
+        {
+            Console.WriteLine(app.Ledger.LastBalance is { } known
+                ? $"SolarEdge said:    {app.Credits.Summary(known.Balance)} (read {Local(known.AtUtc, zone)}; not available right now)"
+                : "SolarEdge says:    (credit balance not available; counting credits locally)");
+            Console.WriteLine(app.Ledger.HasServerCycle
+                ? $"Billing cycle:     ends {Local(app.Ledger.CycleEndUtc(app.Days.LocalMidnight), zone)} (from SolarEdge's last known cycle)"
+                : $"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)} (from Budget.BillingCycleDay)");
+        }
+        Console.WriteLine($"Credits used:      {app.Ledger.Used} of {app.Planner.PlannedCreditsFor(app.Ledger)} planned{(app.Ledger.LimitReached ? "  LIMIT REACHED" : "")}");
         Console.WriteLine($"Last poll:         {Local(app.Ledger.LastPollUtc, zone)}");
         Console.WriteLine($"Next poll:         {Local(plan.NextPollUtc, zone)} ({plan.Reason})");
         Console.WriteLine($"Generation up to:  {Local(app.Coverage.GenerationCoveredUntilUtc, zone)}");
+        if (app.Engine.GetCatchUp(plan.BudgetExhausted ? null : plan.MaxCalls) is { } c)
+            Console.WriteLine($"Catching up:       the next poll fetches {Local(c.NextFromUtc, zone)} to {Local(c.NextToUtc, zone)}{(c.Consumption ? " (consumption)" : "")}; about {c.PollsLeft} poll(s) until up to date");
         var lastData = app.Coverage.LastGenerationDataUtc;
-        var outage = SolarEdgeUploader.Core.Engine.DataOutage.IsOutage(app.Days, app.Options.Budget, lastData, now);
+        var outage = SolarEdgeUploader.Core.Engine.DataOutage.IsOutage(app.Days, app.Options.Budget, app.Engine.LastDataForOutageCheck(), now);
         Console.WriteLine($"Last data:         {Local(lastData, zone)}{(outage ? "  ** NO DATA FROM SOLAREDGE SINCE THEN: check the SolarEdge app, the inverter, and your internet connection **" : "")}");
         foreach (var gap in app.Coverage.Gaps)
             Console.WriteLine($"Gap to re-fetch:   {Local(gap.FromUtc, zone)} to {Local(gap.ToUtc, zone)}, next try {Local(gap.NextAttemptUtc, zone)}");
