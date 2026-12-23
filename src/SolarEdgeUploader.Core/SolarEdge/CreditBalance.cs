@@ -16,7 +16,7 @@ public sealed record CreditBalance
     [JsonPropertyName("allocated")] public long? Allocated { get; init; }
 
     /// <summary>Credits used this cycle, including overage.</summary>
-    [JsonPropertyName("consumed")] public long Consumed { get; init; }
+    [JsonPropertyName("consumed"), JsonRequired] public long Consumed { get; init; }
 
     /// <summary>Credits left before overage starts. Null on per-device contracts.</summary>
     [JsonPropertyName("remaining")] public long? Remaining { get; init; }
@@ -29,10 +29,10 @@ public sealed record CreditBalance
     /// <summary>The credit count at which calls are blocked. Null on per-device contracts.</summary>
     [JsonPropertyName("hardCap")] public long? HardCap { get; init; }
 
-    [JsonPropertyName("cycleStart")] public DateTimeOffset CycleStartUtc { get; init; }
+    [JsonPropertyName("cycleStart"), JsonRequired] public DateTimeOffset CycleStartUtc { get; init; }
 
     /// <summary>When credits renew.</summary>
-    [JsonPropertyName("cycleEnd")] public DateTimeOffset CycleEndUtc { get; init; }
+    [JsonPropertyName("cycleEnd"), JsonRequired] public DateTimeOffset CycleEndUtc { get; init; }
 
     [JsonPropertyName("lastConsumptionDate")] public DateOnly? LastConsumptionDate { get; init; }
 

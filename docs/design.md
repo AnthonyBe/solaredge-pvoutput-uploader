@@ -170,7 +170,9 @@ the developer account. It returns the plan, `allocated` (including mid-cycle upg
 `overageEnabled`/`overage`, `hardCap`, and the cycle start and end in UTC.
 
 - **When it's read:** at start-up, before every poll (after waking, before the final re-plan), after a 429 credit
-  limit (to learn exactly when credits renew), and by `status` and `test`.
+  limit (to learn exactly when credits renew), hourly while out of credits (to notice a plan upgrade), and by
+  `status` and `test`. `status` only uses a saved access token that's still valid. It never refreshes, so it can't
+  rotate the refresh token and exit without saving it; otherwise it shows the last balance read.
 - **What it changes:** `CreditLedger.Sync` replaces the local count with `consumed`, the configured allocation with
   `allocated`, and the `BillingCycleDay` cycle with SolarEdge's dates. The planner then plans
   `allocated × BudgetFraction` up to SolarEdge's `cycleEnd`. The ledger rolls to a new cycle at that exact time (not
@@ -180,7 +182,12 @@ the developer account. It returns the plan, `allocated` (including mid-cycle upg
   if overage is on, since other apps on the account could still use it.
 - **Fallback:** if the balance can't be read (a 404 for an account without a balance, a 403, network trouble), the
   local count carries on exactly as before 0.1.6. This is logged once per run. `CountTokenRefreshes` only reserves
-  credits in that case: SolarEdge's balance already includes whatever refreshes cost.
+  credits in that case, including after a later read fails: SolarEdge's balance already includes whatever refreshes cost.
+- **Races and bad answers:** if a call is recorded while the balance is being read, the balance may or may not include
+  it, so it's discarded and read again (three tries, then the local count stands until the next sync). An answer
+  without a count or valid cycle dates is treated as a failed read.
+- **Limit reached but credits showing:** if SolarEdge refuses a call while its balance still shows credits, the refusal
+  counts as a poll, so the retry waits for the normal interval.
 - **Settings check:** once per run the log points out where `uploader.json` disagrees with SolarEdge: a different
   plan (`Budget.Tier` still sets the calls-per-minute limit and daylight-only polling, so it should match), a
   different `MonthlyCredits`, or a different cycle day. The balance is logged once a day.

@@ -40,14 +40,15 @@ public sealed class CreditLedger
     private readonly Lock _gate = new();
     private LedgerState _state;
 
-    public CreditLedger(string path, int cycleDay, DateOnly today)
+    /// <param name="nowUtc">The current time, so a ledger holding SolarEdge's cycle dates starts in the right cycle.</param>
+    public CreditLedger(string path, int cycleDay, DateOnly today, DateTimeOffset? nowUtc = null)
     {
         _path = path;
         _lockPath = path + ".lock";
         _cycleDay = cycleDay;
         using (FileLock.Acquire(_lockPath))
             _state = JsonFile.Read<LedgerState>(path) ?? new LedgerState { CycleStart = BillingCycle.StartFor(today, cycleDay) };
-        Roll(today);
+        Roll(today, nowUtc);
     }
 
     public DateOnly CycleStart { get { lock (_gate) return _state.CycleStart; } }
@@ -63,6 +64,19 @@ public sealed class CreditLedger
     /// <summary>The last balance SolarEdge reported, and when, or null if it has never been read (or the cycle has rolled since).</summary>
     public (CreditBalance Balance, DateTimeOffset AtUtc)? LastBalance =>
         Read(s => s.ServerBalance is { } b && s.ServerSyncedUtc is { } at ? (b, at) : ((CreditBalance, DateTimeOffset)?)null);
+
+    /// <summary>True when the cycle dates came from SolarEdge rather than Budget.BillingCycleDay.</summary>
+    public bool HasServerCycle => Read(s => s.ServerCycleEndUtc) is not null;
+
+    /// <summary>
+    /// True while SolarEdge's balance is being read successfully. False when counting locally, which includes after a
+    /// failed read, even though the last balance is kept.
+    /// </summary>
+    public bool BalanceAvailable => Read(s => s.BalanceAvailable);
+
+    /// <summary>Calls recorded since the ledger was created. Compared around a balance read, to spot calls made during it.</summary>
+    public long CallsRecorded => Read(s => s.CallsRecorded);
+
     public int Used => Read(s => s.Used);
     public int TokenRefreshes => Read(s => s.TokenRefreshes);
     public DateTimeOffset? LastPollUtc => Read(s => s.LastPollUtc);
@@ -73,11 +87,12 @@ public sealed class CreditLedger
     /// <summary>
     /// Starts a new cycle (resetting counts) if <paramref name="today"/> is past the current one. If another process
     /// (e.g. the <c>test</c> command) has already started that cycle on disk, its counts are kept.
-    /// </summary>
     /// <para>
-    /// Once SolarEdge's cycle end is known, that decides instead (pass <paramref name="nowUtc"/>): the new cycle is
-    /// assumed to run a month until the next sync confirms it.
+    /// Once SolarEdge's cycle end is known, that decides instead (pass <paramref name="nowUtc"/>): each following
+    /// cycle is assumed to run a month until the next sync confirms it. After a long downtime every expired cycle is
+    /// skipped at once, so credits spent after the restart aren't reset by a later call.
     /// </para>
+    /// </summary>
     public void Roll(DateOnly today, DateTimeOffset? nowUtc = null)
     {
         var start = BillingCycle.StartFor(today, _cycleDay);
@@ -88,23 +103,26 @@ public sealed class CreditLedger
             if (_state.ServerCycleEndUtc is { } end)
             {
                 if (nowUtc is not { } now || now < end) return;
+                var months = 1;
+                while (end.AddMonths(months) <= now) months++;
                 _state = new LedgerState
                 {
-                    CycleStart = DateOnly.FromDateTime(end.UtcDateTime),
-                    ServerCycleEndUtc = end.AddMonths(1),
+                    CycleStart = DateOnly.FromDateTime(end.AddMonths(months - 1).UtcDateTime),
+                    ServerCycleEndUtc = end.AddMonths(months),
                     ServerAllocated = _state.ServerAllocated,
                     LastPollUtc = _state.LastPollUtc,
+                    CallsRecorded = _state.CallsRecorded,
                 };
                 JsonFile.Write(_path, _state);
                 return;
             }
             if (_state.CycleStart >= start && File.Exists(_path)) return;
-            _state = _state.CycleStart >= start ? _state : new LedgerState { CycleStart = start, LastPollUtc = _state.LastPollUtc };
+            _state = _state.CycleStart >= start ? _state : new LedgerState { CycleStart = start, LastPollUtc = _state.LastPollUtc, CallsRecorded = _state.CallsRecorded };
             JsonFile.Write(_path, _state);
         }
     }
 
-    public void RecordCall(int credits = 1) => Update(s => { s.Used += credits; return s; });
+    public void RecordCall(int credits = 1) => Update(s => { s.Used += credits; s.CallsRecorded++; return s; });
 
     public void RecordTokenRefresh(bool countsAsCredit) => Update(s =>
     {
@@ -122,19 +140,43 @@ public sealed class CreditLedger
     /// is "reached" when consumption is at SolarEdge's hard cap, or at the allocation (overage is never used: it's
     /// billed).
     /// </summary>
-    public void Sync(CreditBalance balance, DateTimeOffset nowUtc) => Update(s =>
+    /// <param name="callsBefore">
+    /// <see cref="CallsRecorded"/> from just before the balance was requested. If a call has been recorded since (by
+    /// the <c>test</c> command, say), there's no telling whether the balance includes it, so nothing is changed.
+    /// </param>
+    /// <returns>False if the balance was out of date and should be read again.</returns>
+    public bool Sync(CreditBalance balance, DateTimeOffset nowUtc, long? callsBefore = null)
+    {
+        var applied = false;
+        Update(s =>
+        {
+            if (callsBefore is { } before && s.CallsRecorded != before) return s;
+            applied = true;
+            return Adopt(s, balance, nowUtc);
+        });
+        return applied;
+    }
+
+    /// <summary>The balance couldn't be read: count locally until it can. SolarEdge's last known cycle and allocation are kept.</summary>
+    public void MarkBalanceUnavailable()
+    {
+        if (BalanceAvailable) Update(s => { s.BalanceAvailable = false; return s; });
+    }
+
+    private static LedgerState Adopt(LedgerState s, CreditBalance balance, DateTimeOffset nowUtc)
     {
         var cycleStart = DateOnly.FromDateTime(balance.CycleStartUtc.UtcDateTime);
-        var next = cycleStart == s.CycleStart ? s : new LedgerState { CycleStart = cycleStart, LastPollUtc = s.LastPollUtc };
+        var next = cycleStart == s.CycleStart ? s : new LedgerState { CycleStart = cycleStart, LastPollUtc = s.LastPollUtc, CallsRecorded = s.CallsRecorded };
         next.Used = (int)Math.Min(balance.Consumed, int.MaxValue);
         next.ServerAllocated = balance.Allocated is { } a ? (int)Math.Min(a, int.MaxValue) : null;
         next.ServerCycleEndUtc = balance.CycleEndUtc;
         next.ServerBalance = balance;
         next.ServerSyncedUtc = nowUtc;
+        next.BalanceAvailable = true;
         next.LimitReached = (balance.HardCap is { } cap && balance.Consumed >= cap)
                             || (balance.Allocated is { } alloc && balance.Consumed >= alloc);
         return next;
-    });
+    }
 
     private T Read<T>(Func<LedgerState, T> get)
     {
@@ -160,10 +202,13 @@ public sealed class CreditLedger
         }
     }
 
-    /// <summary>Adopts the on-disk state when it's for the same or a later cycle (another process may have written it).</summary>
+    /// <summary>
+    /// Adopts the on-disk state (another process may have written it). Every change is made to a freshly read copy
+    /// under the file lock, so the file is always the newest, even when a sync has moved the cycle start earlier.
+    /// </summary>
     private void Reload()
     {
-        if (JsonFile.Read<LedgerState>(_path) is { } onDisk && onDisk.CycleStart >= _state.CycleStart) _state = onDisk;
+        if (JsonFile.Read<LedgerState>(_path) is { } onDisk) _state = onDisk;
     }
 
     private sealed class LedgerState
@@ -173,11 +218,13 @@ public sealed class CreditLedger
         public int TokenRefreshes { get; set; }
         public bool LimitReached { get; set; }
         public DateTimeOffset? LastPollUtc { get; set; }
+        public long CallsRecorded { get; set; }
 
         // From SolarEdge's credit balance (API 2.3.0), when it could be read.
         public int? ServerAllocated { get; set; }
         public DateTimeOffset? ServerCycleEndUtc { get; set; }
         public CreditBalance? ServerBalance { get; set; }
         public DateTimeOffset? ServerSyncedUtc { get; set; }
+        public bool BalanceAvailable { get; set; }
     }
 }

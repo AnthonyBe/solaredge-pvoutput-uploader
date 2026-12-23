@@ -17,6 +17,9 @@ namespace SolarEdgeUploader.Service;
 public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILogger<UploaderWorker> logger) : BackgroundService
 {
     private static readonly TimeSpan UploadRetry = TimeSpan.FromMinutes(5);
+    /// <summary>How often to check the balance while out of credits, to notice a plan upgrade before the cycle ends.</summary>
+    private static readonly TimeSpan ExhaustedRecheck = TimeSpan.FromHours(1);
+
     private static readonly TimeSpan ReauthorizeWait = TimeSpan.FromHours(1);
 
     /// <summary>Set when the loop ended on an unexpected exception; Program turns it into the exit code.</summary>
@@ -76,13 +79,15 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             while (app.Time.GetUtcNow() < plan.NextPollUtc && !stoppingToken.IsCancellationRequested)
             {
                 var wait = plan.NextPollUtc - app.Time.GetUtcNow();
-                var cap = pendingUploads ? UploadRetry : TimeSpan.FromHours(6);
+                var cap = pendingUploads ? UploadRetry : plan.BudgetExhausted ? ExhaustedRecheck : TimeSpan.FromHours(6);
                 await Task.Delay(wait < cap ? wait : cap, app.Time, stoppingToken);
                 if (pendingUploads) pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;
                 await SafeKeepAliveAsync(stoppingToken);
+                if (plan.BudgetExhausted && await app.Credits.SyncAsync(stoppingToken) is not null
+                    && !app.Planner.Plan(app.Time.GetUtcNow(), app.Ledger, app.Coverage.LastGenerationDataUtc).BudgetExhausted) break;
             }
             if (stoppingToken.IsCancellationRequested) break;
-            if (plan.BudgetExhausted) continue;   // re-plan: the cycle has rolled over
+            if (plan.BudgetExhausted) continue;   // re-plan: the cycle has rolled over, or credits were added
 
             // Re-plan on waking: credits, the cycle or the final-poll reserve may have changed while waiting. SolarEdge's
             // balance is read first (free), so the plan uses its figures. Only poll if the poll is still due now, and only
@@ -109,6 +114,9 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             catch (CreditLimitReachedException e)
             {
                 logger.LogError("{Message}", e.Message);
+                // Count it as a poll: if SolarEdge's balance lags and still shows credits, the retry waits for the normal
+                // interval instead of looping.
+                app.Ledger.RecordPoll(app.Time.GetUtcNow());
                 await app.Credits.SyncAsync(stoppingToken);   // free even now: gives the exact time credits renew
                 pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;   // ranges fetched before the limit
                 continue;

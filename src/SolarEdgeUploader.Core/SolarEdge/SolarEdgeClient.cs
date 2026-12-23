@@ -37,7 +37,8 @@ public interface ISolarEdgeApi
     /// The developer account's credit balance (free). Null if SolarEdge has no balance for the account (404). Throws
     /// <see cref="SolarEdgeApiException"/> on other failures.
     /// </summary>
-    Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct) => Task.FromResult<CreditBalance?>(null);
+    /// <param name="allowTokenRefresh">False to use only a saved access token that's still valid, and never refresh it.</param>
+    Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct, bool allowTokenRefresh = true) => Task.FromResult<CreditBalance?>(null);
 }
 
 /// <summary>
@@ -65,12 +66,14 @@ public sealed class SolarEdgeClient(
 
     public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) => GetAsync("meters/telemetry", range, ct);
 
-    public async Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct)
+    public async Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct, bool allowTokenRefresh = true)
     {
         var refreshedFor401 = false;
         while (true)
         {
-            var (token, _) = await oauth.GetAccessTokenAsync(forceRefresh: false, ct);
+            var token = allowTokenRefresh
+                ? (await oauth.GetAccessTokenAsync(forceRefresh: false, ct)).AccessToken
+                : oauth.SavedAccessToken() ?? throw new SolarEdgeApiException(null, "the saved access token has expired; the service renews it at its next poll");
             await limiter.WaitAsync(ct);   // free, but it still counts toward the calls-per-minute limit
             using var request = new HttpRequestMessage(HttpMethod.Get, OAuthClient.RequireHttps(new Uri($"{options.ApiBaseUrl.TrimEnd('/')}/accounts/credits")));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -93,8 +96,12 @@ public sealed class SolarEdgeClient(
                 {
                     try
                     {
-                        return JsonSerializer.Deserialize<CreditBalance>(body)
-                               ?? throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an empty body");
+                        var balance = JsonSerializer.Deserialize<CreditBalance>(body)
+                                      ?? throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an empty body");
+                        // Never let a malformed answer replace a good local count.
+                        if (balance.Consumed < 0 || balance.CycleStartUtc == default || balance.CycleEndUtc <= balance.CycleStartUtc)
+                            throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an invalid count or cycle");
+                        return balance;
                     }
                     catch (JsonException e)
                     {
@@ -102,7 +109,7 @@ public sealed class SolarEdgeClient(
                     }
                 }
                 if (resp.StatusCode == HttpStatusCode.NotFound) return null;
-                if (resp.StatusCode == HttpStatusCode.Unauthorized && !refreshedFor401)
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && allowTokenRefresh && !refreshedFor401)
                 {
                     refreshedFor401 = true;
                     await oauth.GetAccessTokenAsync(forceRefresh: true, ct);

@@ -44,8 +44,8 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         }
 
         var pollingTime = PollingTimeBetween(nowUtc, cycleEnd);
-        // Only while counting locally: once SolarEdge's balance is read, whatever refreshes cost is already in it.
-        var reserveForRefreshes = budget.CountTokenRefreshes && ledger.LastBalance is null ? (int)Math.Ceiling(pollingTime.TotalHours / 2) : 0;
+        // Only while counting locally: when SolarEdge's balance is being read, whatever refreshes cost is already in it.
+        var reserveForRefreshes = budget.CountTokenRefreshes && !ledger.BalanceAvailable ? (int)Math.Ceiling(pollingTime.TotalHours / 2) : 0;
         var reserveForFinalPolls = budget.EffectiveDaylightOnly ? FinalPollsBetween(nowUtc, cycleEnd) * CreditsPerPoll : 0;
         var affordablePolls = Math.Max(1, (left - reserveForRefreshes - reserveForFinalPolls) / CreditsPerPoll);
         var raw = TimeSpan.FromMinutes(Math.Ceiling(pollingTime.TotalMinutes / affordablePolls));

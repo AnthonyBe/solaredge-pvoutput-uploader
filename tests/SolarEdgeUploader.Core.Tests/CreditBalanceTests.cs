@@ -178,7 +178,7 @@ public class CreditBalanceTests
         public int Calls { get; private set; }
         public Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct) => Task.FromResult("{}");
         public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) => Task.FromResult("{}");
-        public Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct) { Calls++; return Task.FromResult(balance()); }
+        public Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct, bool allowTokenRefresh = true) { Calls++; return Task.FromResult(balance()); }
     }
 
     private sealed class ListLogger : ILogger
@@ -224,5 +224,123 @@ public class CreditBalanceTests
         Assert.Single(messages, m => m.Contains("credit cycle starts on day 1", StringComparison.Ordinal));
         Assert.Single(messages, m => m.Contains("Overage is switched on", StringComparison.Ordinal));
         Assert.Single(messages, m => m.StartsWith("SolarEdge credit balance: 100 of 20,000 used", StringComparison.Ordinal));   // once a day
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"tier":"FREE","consumed":5}""")]
+    [InlineData("""{"consumed":5,"cycleStart":"2026-12-01T00:00:00Z","cycleEnd":"2026-12-01T00:00:00Z"}""")]
+    public async Task An_incomplete_balance_is_refused(string body)
+    {
+        using var dir = new TempDir();
+        var (client, _, _) = MakeClient(dir, _ => FakeHandler.Json(HttpStatusCode.OK, body));
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => client.GetCreditBalanceAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Without_token_refresh_a_401_is_final()
+    {
+        using var dir = new TempDir();
+        var (client, _, handler) = MakeClient(dir, _ => FakeHandler.Json(HttpStatusCode.Unauthorized, "{}"));
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => client.GetCreditBalanceAsync(CancellationToken.None, allowTokenRefresh: false));
+
+        Assert.Single(handler.Requests);   // no token request
+    }
+
+    [Fact]
+    public void A_ledger_opened_after_renewal_starts_the_new_cycle()
+    {
+        using var dir = new TempDir();
+        new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23)).Sync(Balance(consumed: 1700), Now);
+
+        var later = new DateTimeOffset(2027, 1, 1, 5, 0, 0, TimeSpan.Zero);
+        var reopened = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2027, 1, 1), later);
+        reopened.RecordCall();
+        reopened.Roll(new DateOnly(2027, 1, 1), later.AddMinutes(1));
+
+        Assert.Equal(1, reopened.Used);
+    }
+
+    [Fact]
+    public void Several_expired_cycles_are_skipped_at_once()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        ledger.Sync(Balance(consumed: 1700), Now);
+
+        var april = new DateTimeOffset(2027, 4, 10, 0, 0, 0, TimeSpan.Zero);
+        ledger.Roll(new DateOnly(2027, 4, 10), april);
+        ledger.RecordCall();
+        ledger.Roll(new DateOnly(2027, 4, 10), april.AddMinutes(1));
+
+        Assert.Equal(1, ledger.Used);
+        Assert.Equal(new DateOnly(2027, 4, 1), ledger.CycleStart);
+        Assert.Equal(new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero), ledger.CycleEndUtc(SydneyDays.LocalMidnight));
+    }
+
+    [Fact]
+    public void Another_process_sees_a_sync_that_moved_the_cycle_start_earlier()
+    {
+        using var dir = new TempDir();
+        var service = new CreditLedger(dir.File("credits.json"), 17, new DateOnly(2026, 12, 23));   // local guess: 17 Dec
+        var command = new CreditLedger(dir.File("credits.json"), 17, new DateOnly(2026, 12, 23));
+
+        service.Sync(Balance(consumed: 1180), Now);   // really 1 Dec
+        command.RecordCall();
+
+        Assert.Equal(1181, command.Used);
+        Assert.Equal(1181, service.Used);
+        Assert.True(service.HasServerCycle);
+    }
+
+    [Fact]
+    public async Task A_call_recorded_during_the_read_makes_it_read_again()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        var reads = 0;
+        var api = new ScriptedApi(() =>
+        {
+            if (++reads > 1) return Balance(consumed: 101);
+            ledger.RecordCall();                 // the test command, while the service reads the balance
+            return Balance(consumed: 100);       // from before that call
+        });
+
+        await new CreditSync(api, ledger, new BudgetOptions(), SydneyDays, new FakeTimeProvider(Now), NullLogger.Instance).SyncAsync(CancellationToken.None);
+
+        Assert.Equal(2, api.Calls);
+        Assert.Equal(101, ledger.Used);
+    }
+
+    [Fact]
+    public async Task A_failed_read_goes_back_to_reserving_for_token_refreshes()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        var planner = new PollPlanner(new BudgetOptions { CountTokenRefreshes = true }, new SolarEdgeOptions(), SydneyDays);
+        ledger.Sync(Balance(consumed: 1500), Now);
+        var synced = planner.Plan(Now, ledger).Interval;
+
+        var sync = new CreditSync(new ScriptedApi(() => throw new HttpRequestException("offline")), ledger, new BudgetOptions(), SydneyDays, new FakeTimeProvider(Now), NullLogger.Instance);
+        await sync.SyncAsync(CancellationToken.None);
+
+        Assert.False(ledger.BalanceAvailable);
+        Assert.NotNull(ledger.LastBalance);
+        Assert.Equal(1500, ledger.Used);
+        Assert.True(planner.Plan(Now, ledger).Interval > synced);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_problem_never_stops_the_service(bool io)
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        var api = new ScriptedApi(() => throw (io ? new IOException("locked") : new UnauthorizedAccessException("denied")));
+
+        Assert.Null(await new CreditSync(api, ledger, new BudgetOptions(), SydneyDays, new FakeTimeProvider(Now), NullLogger.Instance).SyncAsync(CancellationToken.None));
     }
 }

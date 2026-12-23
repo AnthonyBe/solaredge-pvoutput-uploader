@@ -86,7 +86,7 @@ public static class Commands
         var zone = app.Days.Zone;
         var limits = app.Options.Budget.Limits;
         app.Ledger.Roll(app.Days.LocalDate(now), now);
-        var balance = app.SiteId is not null ? await app.Credits.SyncAsync(CancellationToken.None) : null;
+        var balance = app.SiteId is not null ? await app.Credits.SyncAsync(CancellationToken.None, allowTokenRefresh: false) : null;
         var plan = app.Planner.Plan(now, app.Ledger, app.Coverage.LastGenerationDataUtc);
         StoredTokens? tokens = null;
         string? tokenProblem = null;
@@ -101,8 +101,12 @@ public static class Commands
         }
         else
         {
-            Console.WriteLine("SolarEdge says:    (credit balance not available; counting credits locally)");
-            Console.WriteLine($"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)} (from Budget.BillingCycleDay)");
+            Console.WriteLine(app.Ledger.LastBalance is { } known
+                ? $"SolarEdge said:    {app.Credits.Summary(known.Balance)} (read {Local(known.AtUtc, zone)}; not available right now)"
+                : "SolarEdge says:    (credit balance not available; counting credits locally)");
+            Console.WriteLine(app.Ledger.HasServerCycle
+                ? $"Billing cycle:     ends {Local(app.Ledger.CycleEndUtc(app.Days.LocalMidnight), zone)} (from SolarEdge's last known cycle)"
+                : $"Billing cycle:     {Date(app.Ledger.CycleStart)} to {Date(app.Ledger.NextCycleStart)} (from Budget.BillingCycleDay)");
         }
         Console.WriteLine($"Credits used:      {app.Ledger.Used} of {app.Planner.PlannedCreditsFor(app.Ledger)} planned{(app.Ledger.LimitReached ? "  LIMIT REACHED" : "")}");
         Console.WriteLine($"Last poll:         {Local(app.Ledger.LastPollUtc, zone)}");

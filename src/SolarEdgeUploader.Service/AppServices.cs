@@ -54,7 +54,7 @@ public sealed class AppServices : IDisposable
             try { SiteId = Tokens.Load()?.SiteId; }
             catch (ReauthorizationRequiredException e) { log.LogWarning("{Message}", e.Message); }
         }
-        Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()));
+        Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()), time.GetUtcNow());
 
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));
         OAuth.Refreshed += () => Ledger.RecordTokenRefresh(options.Budget.CountTokenRefreshes);

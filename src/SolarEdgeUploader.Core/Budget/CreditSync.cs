@@ -17,18 +17,34 @@ public sealed class CreditSync(ISolarEdgeApi api, CreditLedger ledger, BudgetOpt
     private bool _reportedSettings;
     private DateOnly? _loggedOn;
 
-    /// <summary>Reads the balance and updates the ledger. Returns it, or null if it couldn't be read.</summary>
-    public async Task<CreditBalance?> SyncAsync(CancellationToken ct)
+    private const int MaxReads = 3;
+
+    /// <summary>
+    /// Reads the balance and updates the ledger. Returns it, or null if it couldn't be read. Never throws for a network,
+    /// API, authorisation or file problem: the balance is a bonus, so its failure mustn't stop the service.
+    /// </summary>
+    /// <param name="allowTokenRefresh">False for a command that only looks: never refreshes the token, and leaves the service's state alone on failure.</param>
+    public async Task<CreditBalance?> SyncAsync(CancellationToken ct, bool allowTokenRefresh = true)
     {
         CreditBalance? balance;
         try
         {
-            balance = await api.GetCreditBalanceAsync(ct);
+            // If a call is recorded while the balance is being read (the test command alongside the service), read again.
+            // If that keeps happening, the local count stands until the next sync.
+            for (var read = 1; ; read++)
+            {
+                var callsBefore = ledger.CallsRecorded;
+                balance = await api.GetCreditBalanceAsync(ct, allowTokenRefresh);
+                if (balance is null || ledger.Sync(balance, time.GetUtcNow(), callsBefore) || read == MaxReads) break;
+            }
+            if (balance is null && allowTokenRefresh) ledger.MarkBalanceUnavailable();
         }
         catch (Exception e) when (e is SolarEdgeApiException or HttpRequestException or ReauthorizationRequiredException or OAuthErrorException
+                                       or IOException or UnauthorizedAccessException
                                        || (e is TaskCanceledException && !ct.IsCancellationRequested))
         {
             ReportFailure(e.Message);
+            if (allowTokenRefresh) TryMarkUnavailable();
             return null;
         }
         if (balance is null)
@@ -38,7 +54,6 @@ public sealed class CreditSync(ISolarEdgeApi api, CreditLedger ledger, BudgetOpt
         }
 
         _reportedFailure = false;
-        ledger.Sync(balance, time.GetUtcNow());
         ReportSettingsOnce(balance);
 
         // Once at start-up and then once a day, so the log shows the trend without repeating it every poll.
@@ -62,6 +77,15 @@ public sealed class CreditSync(ISolarEdgeApi api, CreditLedger ledger, BudgetOpt
             : "";
         return string.Create(CultureInfo.InvariantCulture,
             $"{b.Consumed:N0} of {allocated} used{left} (plan {b.Tier}); credits renew {end:yyyy-MM-dd HH:mm}{projection}");
+    }
+
+    private void TryMarkUnavailable()
+    {
+        try { ledger.MarkBalanceUnavailable(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug("Couldn't record that the credit balance is unavailable: {Message}", e.Message);
+        }
     }
 
     private void ReportFailure(string why)
