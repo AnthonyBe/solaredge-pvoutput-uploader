@@ -20,7 +20,8 @@ FENCE = re.compile(r"\s*(?:(?:[-*]|\d+[.)]) +)?(`{3,}(?=[^`]*$)|~{3,})")
 CODE_OR_COMMENT = re.compile(r"(?P<code>(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))|<!--.*?-->|(?P<open><!--.*)")
 # The rest of a list item, wrapped onto the next line.
 WRAPPED = re.compile(r"\n[ \t]+(?=[^\s*-]|[*-]\S)")
-BOX = re.compile(r"^\s*[-*] \[([ xX])\] +(.+?)\s*$", re.MULTILINE)
+# With four or more spaces in front, GitHub can show a box as code. The template's items never have that.
+BOX = re.compile(r"^ {0,3}[-*] \[([ xX])\] +(.+?)\s*$", re.MULTILINE)
 # A reason is required, and the template's placeholder isn't one.
 NOT_APPLICABLE = re.compile(r"\bN/A: *(?!reason\W*$)\S")
 
@@ -43,19 +44,12 @@ def parse(body):
     current = sections[""]
     fence = ""
     in_comment = False
-    # Four spaces after an empty line are code too, except inside a list, where they belong to the item.
-    may_be_code = True
-    in_list = False
     for line in body.replace("\r\n", "\n").split("\n"):
         if fence:
             if re.fullmatch(r"\s*%s{%d,}\s*" % (re.escape(fence[0]), len(fence)), line):
                 fence = ""
             else:
                 current.output += line + "\n"
-            continue
-        indented = re.match(r" {4}|\t", line)
-        if not in_comment and indented and may_be_code and not in_list and line.strip():
-            current.output += line + "\n"
             continue
         if in_comment:
             _, end, line = line.partition("-->")
@@ -64,9 +58,6 @@ def parse(body):
             in_comment = False
         in_comment = any(m.group("open") for m in CODE_OR_COMMENT.finditer(line))
         line = CODE_OR_COMMENT.sub(lambda m: m.group("code") or "", line)
-        may_be_code = not line.strip()
-        if line.strip() and not line[0].isspace():
-            in_list = bool(re.match(r"(?:[-*+]|\d+[.)]) ", line))
         opening = FENCE.match(line)
         if opening:
             fence = opening.group(1)
@@ -107,7 +98,7 @@ def find_problems(title, body, template):
         if not section.text and not section.output:
             problems.append(f"Section '{name}' is missing or empty")
         elif name == "Testing" and not section.output:
-            problems.append("Testing needs real output in a code block")
+            problems.append("Testing needs real output between ``` lines")
         elif wanted[name].boxes:
             problems += check_list(name, section, wanted[name])
     return problems

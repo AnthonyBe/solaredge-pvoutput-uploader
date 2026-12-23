@@ -53,7 +53,7 @@ try {
     }
 
     $version = ([xml](Get-Content 'Directory.Build.props' -Raw)).Project.PropertyGroup.Version
-    $newest = Select-String -Path 'CHANGELOG.md' -Pattern '^## (?!Unreleased\b)(\S+)' | Select-Object -First 1
+    $newest = Select-String -Path 'CHANGELOG.md' -Pattern '^## (\d\S*)' | Select-Object -First 1
     $changelog = if ($newest) { $newest.Matches[0].Groups[1].Value } else { 'none' }
     if ($version -eq $changelog) { Add-Result 'Versions' $true "$version in Directory.Build.props and CHANGELOG.md" }
     else { Add-Result 'Versions' $false "Directory.Build.props: $version, CHANGELOG.md: $changelog" }
