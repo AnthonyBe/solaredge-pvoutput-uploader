@@ -48,7 +48,8 @@ The tests cover `SolarEdgeUploader.Core` only. Changes to the service itself, si
 testing on Windows, and the pull request must say what was tried.
 
 The "PR description" check sees that a review item is ticked, not whether the review happened. Confirm that before
-merging. It also uses the template and script from the pull request itself, so look closely at any change to those.
+merging. It also uses the workflow, script and template from the pull request itself, so look closely at any change to
+those. After the last edit to a description, wait for the check to pass again before merging.
 
 Never lower a limit or skip a test to make a check pass.
 
