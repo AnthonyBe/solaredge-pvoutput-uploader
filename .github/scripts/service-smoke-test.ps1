@@ -76,6 +76,8 @@ foreach ($restart in @{ Name = 'a restart'; Run = { Restart-Service SolarEdgeUpl
     Assert-That $kept "$($restart.Name) kept everything already in the log"
     $all = @(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' | Get-Content -Encoding UTF8)
     Assert-That (@($all -match 'uploader .* started\. Site 1234567').Count -gt @($before -match 'uploader .* started\. Site 1234567').Count) "$($restart.Name) added a new start to the log"
+    $path = (Get-CimInstance Win32_Service -Filter "Name='SolarEdgeUploader'").PathName
+    Assert-That ($path -eq "`"$exe`" --config `"$(Join-Path $app 'uploader.json')`"") "the service's command line is right after $($restart.Name)"
 }
 
 & (Join-Path $app 'uninstall-service.ps1')

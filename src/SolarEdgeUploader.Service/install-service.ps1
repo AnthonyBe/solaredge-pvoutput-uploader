@@ -86,7 +86,10 @@ $binPath = "`"$exe`" --config `"$ConfigPath`""
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
     Write-Host "Service $ServiceName already exists; updating it."
     Stop-Service -Name $ServiceName
-    Invoke-Native 'Updating the service' { sc.exe config $ServiceName binPath= $binPath }
+    # Not sc.exe: Windows PowerShell 5.1 drops the quotes inside $binPath when passing it to a program.
+    $result = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" |
+        Invoke-CimMethod -MethodName Change -Arguments @{ PathName = $binPath }
+    if ($result.ReturnValue -ne 0) { throw "Updating the service failed (error $($result.ReturnValue))." }
 } else {
     # Windows PowerShell 5.1's New-Service has no AutomaticDelayedStart, so delayed start is set with sc.exe below.
     New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName 'SolarEdge PVOutput Uploader' `
