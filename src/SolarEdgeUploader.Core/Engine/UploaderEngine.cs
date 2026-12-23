@@ -72,7 +72,7 @@ public sealed class UploaderEngine(
                     {
                         consumption = TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct));
                     }
-                    catch (SolarEdgeApiException e)
+                    catch (Exception e) when (e is SolarEdgeApiException or HttpRequestException)   // the second: renewing the token failed
                     {
                         // Reported once the gaps have had their turn: missing generation mustn't wait for the meter to work.
                         meterFailure = ExceptionDispatchInfo.Capture(e);
@@ -243,7 +243,7 @@ public sealed class UploaderEngine(
                 continue;
             }
 
-            SolarEdgeApiException? failure = null;
+            Exception? failure = null;
             foreach (var range in coveragePlanner.PlanGap(from, gap.ToUtc))
             {
                 if (calls + 1 > callsLeft || !CreditLeft()) return (calls, bucketCount, true);
@@ -255,9 +255,10 @@ public sealed class UploaderEngine(
                 calls++;
                 try
                 {
-                    fetched = [.. TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials)];
+                    fetched = [.. TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials)
+                        .Where(b => b.EndUtc <= now)];   // as for any other request: never a block still in progress
                 }
-                catch (SolarEdgeApiException e)
+                catch (Exception e) when (e is SolarEdgeApiException or HttpRequestException)
                 {
                     failure = e;
                     break;
@@ -269,8 +270,8 @@ public sealed class UploaderEngine(
             }
 
             // Not for a network problem, which an update wouldn't fix.
-            var update = failure is { Status: not null } ? NewerVersionHint?.Invoke() ?? "" : "";
-            if (failure is { Status: not System.Net.HttpStatusCode.OK })
+            var update = failure is SolarEdgeApiException { Status: not null } ? NewerVersionHint?.Invoke() ?? "" : "";
+            if (failure is not null and not SolarEdgeApiException { Status: System.Net.HttpStatusCode.OK })
             {
                 // Refused or unreachable, which costs nothing: this isn't counted as a try, but it's never repeated at every poll.
                 var later = now + DataOutage.FirstRefetchDelay;

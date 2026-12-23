@@ -777,21 +777,25 @@ public class OutageTests
         Assert.Empty(rig.Coverage.Gaps);
     }
 
-    [Fact]
-    public async Task A_failing_meter_request_doesnt_stop_a_gap_being_filled()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failing_meter_request_doesnt_stop_a_gap_being_filled(bool renewingTheTokenFailed)
     {
         using var dir = new TempDir();
         var now = Local(2026, 12, 23, 14, 15);
         var rig = Make(dir, now, consumption: true);
         rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 0, 0), now);
-        rig.SolarEdge.MeterError = new SolarEdgeApiException(System.Net.HttpStatusCode.BadGateway, "meters 502");
+        rig.SolarEdge.MeterError = renewingTheTokenFailed
+            ? new HttpRequestException("meters failed")
+            : new SolarEdgeApiException(System.Net.HttpStatusCode.BadGateway, "meters failed");
         rig.Coverage.GenerationCoveredUntilUtc = rig.Coverage.LastGenerationDataUtc = Local(2026, 12, 23, 14, 0);
         rig.Coverage.ConsumptionCoveredUntilUtc = Local(2026, 12, 23, 14, 0);
         rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 14, 45), now, 2)];
 
-        var e = await Assert.ThrowsAsync<SolarEdgeApiException>(() => rig.PollAt(now));
+        var e = await Assert.ThrowsAnyAsync<Exception>(() => rig.PollAt(now));
 
-        Assert.Equal("meters 502", e.Message);   // still reported
+        Assert.Equal("meters failed", e.Message);   // still reported
         Assert.Empty(rig.Coverage.Gaps);
     }
 
@@ -822,5 +826,34 @@ public class OutageTests
 
         rig.Coverage.Gaps = [];
         Assert.Equal("", rig.Engine.PendingGapsNote());
+    }
+
+    [Fact]
+    public async Task If_renewing_the_token_fails_a_gap_is_put_off_for_an_hour()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.SolarEdge.Answer = w => IsOld(w) ? throw new HttpRequestException("sign-in server unreachable") : null;
+
+        await rig.PollAt(Local(2026, 12, 23, 14, 15));
+
+        var gap = Assert.Single(rig.Coverage.Gaps);
+        Assert.Equal((2, Local(2026, 12, 23, 15, 15)), (gap.AttemptsLeft, gap.NextAttemptUtc));
+    }
+
+    [Fact]
+    public async Task A_block_still_in_progress_is_never_kept_from_a_gap_request()
+    {
+        using var dir = new TempDir();
+        var now = Local(2026, 12, 23, 14, 20);
+        var rig = UpToDateWithAnOldGap(dir);
+        var inProgress = Local(2026, 12, 23, 14, 15).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        rig.SolarEdge.Answer = w => IsOld(w)
+            ? """{"inverters":{"7E1":{"energy":{"unit":"WH","values":[{"timestamp":"TIME","value":100}]}}}}""".Replace("TIME", inProgress, StringComparison.Ordinal)
+            : null;
+
+        await rig.PollAt(now);
+
+        Assert.DoesNotContain(rig.Buckets.Load(new DateOnly(2026, 12, 23)), b => b.EndUtc > now);
     }
 }

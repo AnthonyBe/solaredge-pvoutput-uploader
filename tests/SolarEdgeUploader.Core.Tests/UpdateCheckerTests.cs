@@ -201,4 +201,58 @@ public class UpdateCheckerTests
         Assert.Contains("0.1.7 is available", Make(dir, Tag("v0.1.7"), current: "0.1.6").Checker.Summary, StringComparison.Ordinal);
         Assert.Equal("(checking for new versions is off)", Make(dir, Tag("v0.1.7"), current: "0.1.6", enabled: false).Checker.Summary);
     }
+
+    [Fact]
+    public async Task A_reply_in_an_unknown_character_set_is_only_a_failed_check()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, () =>
+        {
+            var reply = FakeHandler.Json(HttpStatusCode.OK, """{"tag_name":"v0.1.8"}""");
+            reply.Content.Headers.ContentType!.CharSet = "no-such-charset";
+            return reply;
+        });
+
+        Assert.Equal(UpdateChecker.RetryAfter, await rig.Checker.CheckAsync(CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("https://api.github.com/repositories/1/releases/latest", 2)]
+    [InlineData("https://example.invalid/latest", 1)]
+    [InlineData("http://api.github.com/latest", 1)]
+    public async Task Only_GitHubs_own_redirects_are_followed(string location, int requests)
+    {
+        using var dir = new TempDir();
+        var first = true;
+        var rig = Make(dir, () =>
+        {
+            if (!first) return Tag("v0.1.8")();
+            first = false;
+            var moved = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+            moved.Headers.Location = new Uri(location);
+            return moved;
+        });
+
+        await rig.Checker.CheckAsync(CancellationToken.None);
+
+        Assert.Equal(requests, rig.Handler.Requests.Count);
+        Assert.Equal(requests == 2, rig.Checker.Newer is not null);
+    }
+
+    [Fact]
+    public async Task Endless_redirects_are_given_up_on()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, () =>
+        {
+            var moved = new HttpResponseMessage(HttpStatusCode.Found);
+            moved.Headers.Location = new Uri(UpdateChecker.LatestReleaseApi);
+            return moved;
+        });
+
+        await rig.Checker.CheckAsync(CancellationToken.None);
+
+        Assert.Equal(4, rig.Handler.Requests.Count);
+        Assert.Null(rig.Checker.Newer);
+    }
 }

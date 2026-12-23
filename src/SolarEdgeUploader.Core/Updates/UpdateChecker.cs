@@ -115,9 +115,7 @@ public sealed class UpdateChecker(HttpClient http, Version current, string state
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(Timeout);
-            using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApi);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            using var resp = await http.SendAsync(request, limit.Token);
+            using var resp = await GetAsync(new Uri(LatestReleaseApi), limit.Token);
             if (resp.StatusCode != HttpStatusCode.OK) return Failed($"GitHub returned {(int)resp.StatusCode}", retryUtc);
             using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(limit.Token));
             var tag = json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("tag_name", out var t) && t.ValueKind == JsonValueKind.String
@@ -126,10 +124,30 @@ public sealed class UpdateChecker(HttpClient http, Version current, string state
             _reportedFailure = false;
             return version;
         }
-        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or JsonException or IOException)
+        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or JsonException or IOException
+                                       or InvalidOperationException)   // the last: a reply in an unknown character set
         {
             ct.ThrowIfCancellationRequested();
             return Failed(e is OperationCanceledException ? "timed out" : e.Message, retryUtc);
+        }
+    }
+
+    /// <summary>
+    /// Follows a redirect, which GitHub sends if a repository is renamed, but only to GitHub's API itself. The client
+    /// passed in must not follow redirects by itself.
+    /// </summary>
+    private async Task<HttpResponseMessage> GetAsync(Uri uri, CancellationToken ct)
+    {
+        for (var redirects = 0; ; redirects++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+            var resp = await http.SendAsync(request, ct);
+            if ((int)resp.StatusCode is not (301 or 302 or 307 or 308) || resp.Headers.Location is not { } location || redirects == 3) return resp;
+            var target = new Uri(uri, location);
+            if (target.Scheme != Uri.UriSchemeHttps || target.Host != uri.Host) return resp;
+            resp.Dispose();
+            uri = target;
         }
     }
 

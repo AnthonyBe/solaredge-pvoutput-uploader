@@ -45,8 +45,8 @@ public sealed class AppServices : IDisposable
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"SolarEdgeUploader/{typeof(AppServices).Assembly.GetName().Version?.ToString(3)}");
 
-        // Separate from the client above: it follows redirects (in case the repository is ever renamed) and never carries a key.
-        _github = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(15) });
+        // Separate from the client above: it never carries a key. UpdateChecker follows GitHub's own redirects.
+        _github = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(15), AllowAutoRedirect = false });
         var version = typeof(AppServices).Assembly.GetName().Version!;
         _github.DefaultRequestHeaders.UserAgent.ParseAdd("SolarEdgeUploader");
         Updates = new UpdateChecker(_github, new Version(version.Major, version.Minor, version.Build), Path.Combine(data, "update-check.json"),
