@@ -61,6 +61,23 @@ $status = & $exe status 2>&1 | Out-String
 Write-Host $status
 Assert-That ($LASTEXITCODE -eq 0 -and $status -match 'site 1234567') "'status' works alongside the service"
 
+# A restart, and running the installer again (as when updating), must both add to today's log, never replace it.
+$logFile = Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' | Sort-Object Name | Select-Object -Last 1
+$marker = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),000  INFO [Test] written before the restart"
+Add-Content -LiteralPath $logFile.FullName -Value $marker -Encoding UTF8
+foreach ($restart in @{ Name = 'a restart'; Run = { Restart-Service SolarEdgeUploader } },
+                     @{ Name = 'running the installer again'; Run = { & (Join-Path $app 'install-service.ps1') } }) {
+    $before = @(Get-Content -LiteralPath $logFile.FullName -Encoding UTF8)
+    & $restart.Run
+    Start-Sleep -Seconds 10
+    $after = @(Get-Content -LiteralPath $logFile.FullName -Encoding UTF8)
+    Write-Host "Log lines before $($restart.Name): $($before.Count); after: $($after.Count)"
+    $kept = $after.Count -ge $before.Count -and -not (Compare-Object $before $after[0..($before.Count - 1)] -SyncWindow 0)
+    Assert-That $kept "$($restart.Name) kept everything already in the log"
+    $all = @(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' | Get-Content -Encoding UTF8)
+    Assert-That (@($all -match 'uploader .* started\. Site 1234567').Count -gt @($before -match 'uploader .* started\. Site 1234567').Count) "$($restart.Name) added a new start to the log"
+}
+
 & (Join-Path $app 'uninstall-service.ps1')
 Start-Sleep -Seconds 3
 Assert-That (-not (Get-Service SolarEdgeUploader -ErrorAction SilentlyContinue)) 'the service was removed'
