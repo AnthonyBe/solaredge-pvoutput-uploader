@@ -176,12 +176,12 @@ The program is built on Microsoft .NET 10 for 64-bit Intel/AMD (x64) Windows. Wh
 | **Windows Server 2016, 2019, 2022 and 2025** (with Desktop Experience) | ✅ Yes. The automated build and tests run on Windows Server. |
 | **Windows 10 Enterprise LTSC 2019 / 2021**, **IoT Enterprise LTSC** | ✅ Yes. .NET 10 supports these long-term editions. |
 | **Windows 10 Home / Pro (22H2)** | ⚠️ Should work, but isn't supported. Microsoft ended support for these editions in October 2025, and .NET 10 doesn't officially support them. Problems that only happen on them may not be fixed. Upgrading to Windows 11 is recommended. |
-| **Windows on Arm** (for example Snapdragon laptops) | ⚠️ Not tested. Windows 11 on Arm can run x64 programs through emulation, so it may work. |
+| **Windows on Arm** (for example Snapdragon laptops) | ✅ On **Windows 11**. The same download runs through Windows' built-in x64 emulation, and every release is automatically installed and started as a service on Windows 11 on Arm before it's published. Windows 10 on Arm can't run it. |
 | **32-bit Windows**, **Windows 8.1 or older** | ❌ No. |
 
 To check your version: press **Windows key + R**, type `winver` and press **Enter**. To check it's 64-bit: open
 **Settings → System → About** and look at **System type**, which should say *64-bit operating system, x64-based
-processor*.
+processor* (or *ARM-based processor* on Windows on Arm).
 
 > **Are you the site owner?** Sign in at [monitoring.solaredge.com](https://monitoring.solaredge.com) and look at the
 > top bar. If you see only a **Sites** tab, that's normal for a homeowner. You still need to be the site's
