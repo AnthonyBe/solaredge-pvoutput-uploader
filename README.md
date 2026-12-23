@@ -1224,6 +1224,8 @@ See [docs/design.md](docs/design.md).
 
 ### Building
 
+To change the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```
 dotnet test
 dotnet publish src/SolarEdgeUploader.Service -c Release -r win-x64 -o publish
