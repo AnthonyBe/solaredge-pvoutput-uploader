@@ -203,11 +203,11 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             _catchingUp = false;
             if (app.Options.PvOutput.DryRun)
             {
-                logger.LogInformation("Caught up (DRY RUN): everything up to {Until} has been fetched from SolarEdge. Nothing was sent to PVOutput", until);
+                logger.LogInformation("Caught up (DRY RUN): everything up to {Until} has been fetched from SolarEdge{Gaps}. Nothing was sent to PVOutput", until, app.Engine.PendingGapsNote());
                 return;
             }
-            logger.LogInformation("Caught up: everything up to {Until} has been fetched from SolarEdge and uploaded to PVOutput{Except}. Back to normal polling", until,
-                _rejected > 0 ? $", except {_rejected} status(es) PVOutput rejected (see the warnings above)" : "");
+            logger.LogInformation("Caught up: everything up to {Until} has been fetched from SolarEdge and uploaded to PVOutput{Except}{Gaps}. Back to normal polling", until,
+                _rejected > 0 ? $", except {_rejected} status(es) PVOutput rejected (see the warnings above)" : "", app.Engine.PendingGapsNote());
             return;
         }
 

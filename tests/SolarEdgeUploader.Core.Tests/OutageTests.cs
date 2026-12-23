@@ -27,6 +27,8 @@ public class OutageTests
         public HashSet<DateTimeOffset> Available { get; } = [];
         public List<TimeWindow> InverterCalls { get; } = [];
 
+        public Exception? MeterError { get; set; }
+
         /// <summary>Overrides the answer to some requests (or throws); null for the normal one.</summary>
         public Func<TimeWindow, string?>? Answer { get; set; }
 
@@ -57,7 +59,7 @@ public class OutageTests
         public bool MetersFail { get; set; }
 
         public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) =>
-            MetersFail ? throw new HttpRequestException("meters down") : Task.FromResult("{\"meters\":{}}");
+            MeterError is not null ? throw MeterError : MetersFail ? throw new HttpRequestException("meters down") : Task.FromResult("{\"meters\":{}}");
     }
 
     private sealed class NullPvOutput : IPvOutputApi
@@ -756,5 +758,69 @@ public class OutageTests
 
         Assert.Contains(rig.Log.Entries, e => e.Message.StartsWith("DRY RUN: would have uploaded ", StringComparison.Ordinal));
         Assert.DoesNotContain(rig.Log.Entries, e => e.Message.StartsWith("Uploaded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_gap_the_normal_requests_already_filled_costs_nothing()
+    {
+        using var dir = new TempDir();
+        var now = Local(2026, 12, 23, 14, 15);
+        var rig = Make(dir, now);
+        rig.Options.Budget.OverlapMinutes = 120;
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 23, 0, 0), now);
+        rig.Coverage.GenerationCoveredUntilUtc = rig.Coverage.LastGenerationDataUtc = Local(2026, 12, 23, 14, 0);
+        rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 23, 12, 0), Local(2026, 12, 23, 13, 0), now, 2)];
+
+        await rig.PollAt(now);
+
+        Assert.Single(rig.SolarEdge.InverterCalls);
+        Assert.Empty(rig.Coverage.Gaps);
+    }
+
+    [Fact]
+    public async Task A_failing_meter_request_doesnt_stop_a_gap_being_filled()
+    {
+        using var dir = new TempDir();
+        var now = Local(2026, 12, 23, 14, 15);
+        var rig = Make(dir, now, consumption: true);
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 0, 0), now);
+        rig.SolarEdge.MeterError = new SolarEdgeApiException(System.Net.HttpStatusCode.BadGateway, "meters 502");
+        rig.Coverage.GenerationCoveredUntilUtc = rig.Coverage.LastGenerationDataUtc = Local(2026, 12, 23, 14, 0);
+        rig.Coverage.ConsumptionCoveredUntilUtc = Local(2026, 12, 23, 14, 0);
+        rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 14, 45), now, 2)];
+
+        var e = await Assert.ThrowsAsync<SolarEdgeApiException>(() => rig.PollAt(now));
+
+        Assert.Equal("meters 502", e.Message);   // still reported
+        Assert.Empty(rig.Coverage.Gaps);
+    }
+
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.BadRequest, true)]
+    [InlineData(null, false)]
+    public async Task A_refused_gap_request_mentions_a_newer_version_but_a_network_problem_doesnt(System.Net.HttpStatusCode? status, bool mentioned)
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.Engine.NewerVersionHint = () => " Version 9.9.9 is available";
+        rig.SolarEdge.Answer = w => IsOld(w) ? throw new SolarEdgeApiException(status, "failed") : null;
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.Equal(mentioned, Assert.Single(rig.Log.Warnings).Contains("9.9.9", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Gaps_still_to_fill_are_described_with_their_times()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        Assert.Equal(". SolarEdge had no data for 2026-12-14 17:00 to 2026-12-15 14:45 (tried again at the next poll)", rig.Engine.PendingGapsNote());
+
+        rig.Coverage.Gaps = [rig.Coverage.Gaps[0] with { NextAttemptUtc = Local(2026, 12, 24, 14, 15) }];
+        Assert.EndsWith("(tried again at the first poll after 2026-12-24 14:15)", rig.Engine.PendingGapsNote(), StringComparison.Ordinal);
+
+        rig.Coverage.Gaps = [];
+        Assert.Equal("", rig.Engine.PendingGapsNote());
     }
 }

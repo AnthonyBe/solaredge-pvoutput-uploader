@@ -45,17 +45,24 @@ public sealed class UpdateChecker(HttpClient http, Version current, string state
     private DateTimeOffset? _loggedUtc;
 
     /// <summary>The newest release found by the last check, if it's newer than this one.</summary>
-    public Version? Newer => enabled && Parse(ReadState()?.Latest) is { } v && v > current ? v : null;
+    public Version? Newer => NewerIn(ReadState());
+
+    private Version? NewerIn(State? state) => enabled && Parse(state?.Latest) is { } v && v > current ? v : null;
 
     /// <summary>A sentence to add to a message about a SolarEdge problem that an update may fix; empty if there's none.</summary>
     public string Hint => Newer is { } v ? $" Version {v} of this program is available and may fix this: {ReleasePage}" : "";
 
     /// <summary>What <c>status</c> shows after the version. It never looks up to date unless that was really checked.</summary>
-    public string Summary =>
-        !enabled ? "(checking for new versions is off)"
-        : Newer is { } v ? $"** {v} is available: {ReleasePage} **"
-        : ReadState()?.CheckedUtc is { } at ? $"(up to date, checked {Local(at)})"
-        : "(not checked for a new version yet)";
+    public string Summary
+    {
+        get
+        {
+            if (!enabled) return "(checking for new versions is off)";
+            var state = ReadState();   // once: the service may save a new result at any moment
+            if (NewerIn(state) is { } v) return $"** {v} is available: {ReleasePage} **";
+            return state?.CheckedUtc is { } at ? $"(up to date, checked {Local(at)})" : "(not checked for a new version yet)";
+        }
+    }
 
     /// <summary>
     /// Checks (unless that was tried very recently) and logs a newer version, at most once a day. Never throws, except
