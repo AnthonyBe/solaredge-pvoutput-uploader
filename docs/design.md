@@ -187,6 +187,9 @@ the developer account. It returns the plan, `allocated` (including mid-cycle upg
   it, and if another process adopts a balance meanwhile, that one may be newer. Either way it's discarded and read
   again (three tries, then it counts as a failed read). An answer
   without a count or valid cycle dates is treated as a failed read.
+- **Known limit:** if a command reads the balance while the service is still receiving a telemetry reply, that one call
+  can be counted twice. It errs on the safe side (one credit too many, never too few) and the next sync, before the
+  next poll, corrects it, so requests aren't locked across processes to prevent it.
 - **Limit reached but credits showing:** if SolarEdge refuses a call while its balance still shows credits, the refusal
   counts as a poll, so the retry waits for the normal interval.
 - **Settings check:** once per run the log points out where `uploader.json` disagrees with SolarEdge: a different

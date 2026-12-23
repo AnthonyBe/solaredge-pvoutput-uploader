@@ -83,9 +83,13 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 await Task.Delay(wait < cap ? wait : cap, app.Time, stoppingToken);
                 if (pendingUploads) pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;
                 await SafeKeepAliveAsync(stoppingToken);
-                if (plan.BudgetExhausted && await app.Credits.SyncAsync(stoppingToken) is not null)
+                if (plan.BudgetExhausted)
                 {
-                    var fresh = app.Planner.Plan(app.Time.GetUtcNow(), app.Ledger, app.Coverage.LastGenerationDataUtc);
+                    // Re-planned even if this read fails: a command run meanwhile may have adopted a newer balance.
+                    await app.Credits.SyncAsync(stoppingToken);
+                    var checkedAt = app.Time.GetUtcNow();
+                    app.Ledger.Roll(app.Days.LocalDate(checkedAt), checkedAt);
+                    var fresh = app.Planner.Plan(checkedAt, app.Ledger, app.Coverage.LastGenerationDataUtc);
                     if (!fresh.BudgetExhausted || fresh.NextPollUtc != plan.NextPollUtc) break;   // credits added, or a new renewal time
                 }
             }
