@@ -43,6 +43,9 @@ def parse(body):
     current = sections[""]
     fence = ""
     in_comment = False
+    # Four spaces after an empty line are code too, except inside a list, where they belong to the item.
+    may_be_code = True
+    in_list = False
     for line in body.replace("\r\n", "\n").split("\n"):
         if fence:
             if re.fullmatch(r"\s*%s{%d,}\s*" % (re.escape(fence[0]), len(fence)), line):
@@ -57,6 +60,13 @@ def parse(body):
             in_comment = False
         in_comment = any(m.group("open") for m in CODE_OR_COMMENT.finditer(line))
         line = CODE_OR_COMMENT.sub(lambda m: m.group("code") or "", line)
+        indented = re.match(r" {4}|\t", line)
+        if indented and may_be_code and not in_list and line.strip():
+            current.output += line + "\n"
+            continue
+        may_be_code = not line.strip()
+        if line.strip() and not line[0].isspace():
+            in_list = bool(re.match(r"(?:[-*+]|\d+[.)]) ", line))
         opening = FENCE.match(line)
         if opening:
             fence = opening.group(1)

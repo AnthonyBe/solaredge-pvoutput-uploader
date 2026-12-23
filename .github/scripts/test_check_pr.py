@@ -52,7 +52,9 @@ for old, new, what in (
         ("Text", "Fixed ``a `<!--` b`` here. Text", "a comment mark in double backticks"),
         ("Text", "`a` <!-- hidden --> `b` Text", "a comment between inline code"),
         (OUTPUT, "1. ```\n   PASS\n   ```", "a block in a numbered list"),
-        (last, unticked + ".\n  N/A: nothing\n  private", "a reason on the next line")):
+        (last, unticked + ".\n  N/A: nothing\n  private", "a reason on the next line"),
+        (OUTPUT, "Output:\n\n    PASS  Tests\n\n    PASS  Versions", "indented code"),
+        (last, last + "\n\n    More about this item", "a paragraph inside an item")):
     check(problems(old, new) == [], f"{what} passes ({problems(old, new)})")
 
 # --- what must fail
@@ -70,6 +72,8 @@ for old, new, expected in (
 for old, new, what in (
         (ticked["Checklist"], "N/A: small change", "the last list can't be skipped"),
         (ticked["Checklist"], "```\n" + ticked["Checklist"] + "\n```", "a list hidden in a code block"),
+        (ticked["Checklist"], "\n".join("    " + line for line in ticked["Checklist"].split("\n")), "a list shown as code"),
+        (OUTPUT, "- Tests\n\n    All passed", "a paragraph inside an item isn't output"),
         (ticked[standards], "N/A: reason", "the placeholder isn't a reason"),
         ("Text", "`code` <!-- never closed\nText", "a comment that is never closed")):
     check(problems(old, new) != [], what)
