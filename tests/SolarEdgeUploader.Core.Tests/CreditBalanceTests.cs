@@ -230,6 +230,8 @@ public class CreditBalanceTests
     [InlineData("{}")]
     [InlineData("""{"tier":"FREE","consumed":5}""")]
     [InlineData("""{"consumed":5,"cycleStart":"2026-12-01T00:00:00Z","cycleEnd":"2026-12-01T00:00:00Z"}""")]
+    [InlineData("""{"consumed":0,"allocated":-1,"cycleStart":"2026-12-01T00:00:00Z","cycleEnd":"2027-01-01T00:00:00Z"}""")]
+    [InlineData("""{"consumed":0,"hardCap":-1,"cycleStart":"2026-12-01T00:00:00Z","cycleEnd":"2027-01-01T00:00:00Z"}""")]
     public async Task An_incomplete_balance_is_refused(string body)
     {
         using var dir = new TempDir();
@@ -398,5 +400,34 @@ public class CreditBalanceTests
         Assert.Equal(3, api.Calls);
         Assert.Equal(103, ledger.Used);
         Assert.False(ledger.BalanceAvailable);
+    }
+
+    [Fact]
+    public async Task If_a_refreshed_token_is_refused_too_later_reads_dont_refresh_again()
+    {
+        using var dir = new TempDir();
+        var (client, _, handler) = MakeClient(dir, r => r.Method == HttpMethod.Post
+            ? FakeHandler.Json(HttpStatusCode.OK, """{"access_token":"a2","refresh_token":"r2","expires_in":7200,"site_id":1234567}""")
+            : FakeHandler.Json(HttpStatusCode.Unauthorized, "{}"));
+
+        for (var i = 0; i < 3; i++)
+            await Assert.ThrowsAsync<SolarEdgeApiException>(() => client.GetCreditBalanceAsync(CancellationToken.None));
+
+        Assert.Single(handler.Requests, r => r.Request.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public void A_balance_requested_before_a_rollover_is_out_of_date()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        ledger.Sync(Balance(consumed: 1700), Now);
+        var before = ledger.Revision;
+
+        var renewed = new DateTimeOffset(2027, 1, 1, 0, 0, 5, TimeSpan.Zero);
+        ledger.Roll(new DateOnly(2027, 1, 1), renewed);
+
+        Assert.False(ledger.Sync(Balance(consumed: 1700), renewed, before));
+        Assert.Equal(0, ledger.Used);
     }
 }

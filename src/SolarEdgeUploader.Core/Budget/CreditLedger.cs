@@ -133,7 +133,7 @@ public sealed class CreditLedger
             ServerCycleAnchorUtc = anchor,
             ServerAllocated = s.ServerAllocated,
             LastPollUtc = s.LastPollUtc,
-            Revision = s.Revision,
+            Revision = s.Revision + 1,   // a balance requested before the roll is out of date
         };
     }
 

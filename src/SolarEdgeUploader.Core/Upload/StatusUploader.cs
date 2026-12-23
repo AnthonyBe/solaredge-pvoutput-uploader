@@ -56,7 +56,8 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
         var queue = new Queue<List<string>>(BuildBatches(pending));
         _carryOver = [];
 
-        int sentCount = 0, rejected = 0, unconfirmed = 0;
+        int sentCount = 0, rejected = 0;
+        var unconfirmed = new List<string>();
         string? firstKey = null, lastKey = null;
         while (queue.Count > 0)
         {
@@ -89,7 +90,7 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
                     var missing = batch.Count - confirmed.Count;
                     if (missing > 0)
                     {
-                        unconfirmed += missing;
+                        unconfirmed.AddRange(batch.Except(confirmed));
                         logger.LogWarning("PVOutput didn't confirm {Missing} of {Count} statuses; they stay pending", missing, batch.Count);
                     }
                     if (confirmed.Count == 0) return Stop("PVOutput's reply didn't confirm any status");
@@ -125,7 +126,7 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
             }
         }
 
-        return Summary(unconfirmed, null) with { RetryAtUtc = unconfirmed > 0 ? time.GetUtcNow() + RetryDelay : null };
+        return Summary(null) with { RetryAtUtc = unconfirmed.Count > 0 ? time.GetUtcNow() + RetryDelay : null };
 
         void CountSent(List<string> entries)
         {
@@ -137,28 +138,32 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
             }
         }
 
-        UploadSummary Summary(int left, string? why) => new(sentCount, rejected, left, why, Readable(firstKey), Readable(lastKey));
+        UploadSummary Summary(string? why)
+        {
+            var left = queue.SelectMany(b => b).Concat(unconfirmed).ToList();
+            return new UploadSummary(sentCount, rejected, left.Count, why, Readable(firstKey), Readable(lastKey),
+                Readable(left.Select(SentLog.KeyOf).Min(StringComparer.Ordinal)));
+        }
 
         UploadSummary Stop(string why)
         {
             _carryOver = queue.ToList();
-            var left = queue.Sum(b => b.Count) + unconfirmed;
-            return Summary(left, why) with
-            {
-                FirstPending = Readable(queue.SelectMany(b => b).Select(SentLog.KeyOf).Min(StringComparer.Ordinal)),
-                RetryAtUtc = time.GetUtcNow() + RetryDelay,
-            };
+            return Summary(why) with { RetryAtUtc = time.GetUtcNow() + RetryDelay };
         }
 
-        // Waits until enough of the hour's requests have expired to send the rest (or a full hour's worth) in one go.
+        // Waits until enough of the hour's requests have expired to send the rest (or a full hour's worth) in one go, but
+        // never much longer than for the first, in case they're spread out and the oldest day is about to be too old.
         UploadSummary StopAtHourlyCap()
         {
             var cap = options.MaxRequestsPerHour;
-            var retryAt = _requests.ElementAt(Math.Min(queue.Count, cap) - 1) + TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
+            var batches = queue.Count + (unconfirmed.Count + options.BatchSize - 1) / options.BatchSize;
+            var enough = _requests.ElementAt(Math.Min(batches, cap) - 1);
+            var latest = _requests.Peek() + RetryDelay;
+            var retryAt = (enough < latest ? enough : latest) + TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
             return Stop($"this hour's {cap} PVOutput requests are used up (PvOutput.MaxRequestsPerHour)") with
             {
                 RetryAtUtc = retryAt,
-                DoneByUtc = retryAt + TimeSpan.FromHours((queue.Count - 1) / cap),
+                DoneByUtc = enough + TimeSpan.FromHours(1 + (batches - 1) / cap) + TimeSpan.FromSeconds(1),
             };
         }
     }

@@ -31,6 +31,8 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
     private DateTimeOffset? _uploadRetryAt;
     /// <summary>Newest status sent in the last upload pass that sent any (local time, as shown in the log).</summary>
     private string? _uploadedTo;
+    /// <summary>Statuses PVOutput refused (and that were skipped) since the catch-up began.</summary>
+    private int _rejected;
 
     /// <summary>Set when the loop ended on an unexpected exception; Program turns it into the exit code.</summary>
     public static bool Failed { get; private set; }
@@ -192,7 +194,8 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 return;
             }
             _catchingUp = false;
-            logger.LogInformation("Caught up: everything up to {Until} has been fetched from SolarEdge and uploaded to PVOutput. Back to normal polling", until);
+            logger.LogInformation("Caught up: everything up to {Until} has been fetched from SolarEdge and uploaded to PVOutput{Except}. Back to normal polling", until,
+                _rejected > 0 ? $", except {_rejected} status(es) PVOutput rejected (see the warnings above)" : "");
             return;
         }
 
@@ -211,6 +214,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 what, from, uploaded, current.PollsLeft, last);
         logger.LogInformation("Catch-up, next step at {Next}: fetch {From} to {To} from SolarEdge, then upload it to PVOutput",
             Local(next), Local(current.NextFromUtc), Local(current.NextToUtc));
+        if (!_catchingUp) _rejected = 0;
         _catchingUp = true;
     }
 
@@ -240,6 +244,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             var summary = await app.Engine.UploadPendingAsync(ct);
             _uploadRetryAt = summary.RetryAtUtc;
             _uploadedTo = summary.LastSent ?? _uploadedTo;
+            _rejected += summary.Rejected;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException
                                        || (e is TaskCanceledException && !ct.IsCancellationRequested))

@@ -66,6 +66,8 @@ public sealed class SolarEdgeClient(
 
     public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) => GetAsync("meters/telemetry", range, ct);
 
+    private DateTimeOffset _noBalanceRefreshBefore;
+
     public async Task<CreditBalance?> GetCreditBalanceAsync(CancellationToken ct, bool allowTokenRefresh = true)
     {
         var refreshedFor401 = false;
@@ -99,8 +101,9 @@ public sealed class SolarEdgeClient(
                         var balance = JsonSerializer.Deserialize<CreditBalance>(body)
                                       ?? throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an empty body");
                         // Never let a malformed answer replace a good local count.
-                        if (balance.Consumed < 0 || balance.CycleStartUtc == default || balance.CycleEndUtc <= balance.CycleStartUtc)
-                            throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an invalid count or cycle");
+                        if (balance.Consumed < 0 || balance.Allocated < 0 || balance.HardCap < 0 || balance.CycleStartUtc == default || balance.CycleEndUtc <= balance.CycleStartUtc)
+                            throw new SolarEdgeApiException(resp.StatusCode, "SolarEdge accounts/credits returned an invalid count, limit or cycle");
+                        _noBalanceRefreshBefore = default;
                         return balance;
                     }
                     catch (JsonException e)
@@ -109,9 +112,11 @@ public sealed class SolarEdgeClient(
                     }
                 }
                 if (resp.StatusCode == HttpStatusCode.NotFound) return null;
-                if (resp.StatusCode == HttpStatusCode.Unauthorized && allowTokenRefresh && !refreshedFor401)
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && allowTokenRefresh && !refreshedFor401 && time.GetUtcNow() >= _noBalanceRefreshBefore)
                 {
+                    // If a fresh token is refused too, the token isn't the problem: don't refresh for this again today.
                     refreshedFor401 = true;
+                    _noBalanceRefreshBefore = time.GetUtcNow() + TimeSpan.FromDays(1);
                     await oauth.GetAccessTokenAsync(forceRefresh: true, ct);
                     continue;
                 }

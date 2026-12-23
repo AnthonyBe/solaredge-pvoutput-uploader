@@ -118,7 +118,7 @@ public sealed class UploaderEngine(
             var fetched = meters ? coverage.ConsumptionCoveredUntilUtc : coverage.GenerationCoveredUntilUtc;
             if (!CatchUp.IsBehind(days, options.Budget, fetched ?? stream[0].Start, now)) continue;
             var perPoll = Math.Max(1, Math.Min(options.Budget.MaxCallsPerPoll, maxCalls ?? int.MaxValue));
-            return CatchUp.From(meters, fetched, stream, work.Count, perPoll);
+            return CatchUp.From(meters, fetched, work, perPoll);
         }
         return null;
     }

@@ -25,10 +25,12 @@ public sealed record CatchUp(bool Consumption, DateTimeOffset? FetchedUntilUtc, 
         fetchedUntilUtc is { } until
         && days.SunUpTimeBetween(until, nowUtc) >= TimeSpan.FromMinutes(60 + Math.Max(budget.MaxPollMinutes, budget.OutagePollMinutes));
 
-    /// <param name="work">The requests still to make for the stream that's behind, oldest first.</param>
-    internal static CatchUp From(bool consumption, DateTimeOffset? fetchedUntilUtc, IReadOnlyList<TimeWindow> work, int totalRequests, int perPoll)
+    /// <param name="work">Every request still to make, in the order the polls make them.</param>
+    internal static CatchUp From(bool consumption, DateTimeOffset? fetchedUntilUtc, IReadOnlyList<(TimeWindow Range, bool Meters)> work, int perPoll)
     {
-        var next = work.Take(perPoll).ToList();
-        return new CatchUp(consumption, fetchedUntilUtc, next[0].Start, next[^1].End, totalRequests, perPoll, (totalRequests + perPoll - 1) / perPoll);
+        // What the next poll reaches of the stream that's behind; if it gets no further than the other one, that instead.
+        var poll = work.Take(perPoll).ToList();
+        var next = poll.Where(w => w.Meters == consumption).DefaultIfEmpty(poll[0]).Select(w => w.Range).ToList();
+        return new CatchUp(consumption, fetchedUntilUtc, next[0].Start, next[^1].End, work.Count, perPoll, (work.Count + perPoll - 1) / perPoll);
     }
 }

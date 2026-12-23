@@ -155,7 +155,14 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
     public DateTimeOffset EstimatePoll(DateTimeOffset poll, TimeSpan interval, int more)
     {
         if (interval <= TimeSpan.Zero) interval = TimeSpan.FromMinutes(budget.MinPollMinutes);
-        for (var i = 0; i < more; i++) poll = NextWindowStart(poll + interval) ?? poll + interval;
+        for (var i = 0; i < more; i++)
+        {
+            var next = poll + interval;
+            if (WindowContaining(next) is null && WindowContaining(poll) is { } window)
+                poll = FinalPollFor(window);   // the day's last regular poll is followed by its final poll
+            else
+                poll = NextWindowStart(next) ?? next;
+        }
         return poll;
     }
 

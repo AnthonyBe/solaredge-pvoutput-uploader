@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using SolarEdgeUploader.Core.Budget;
 using SolarEdgeUploader.Core.Config;
@@ -426,5 +427,87 @@ public class OutageTests
         for (var t = Local(2026, 12, 7, 12, 0); t <= Local(2026, 12, 7, 18, 0); t = t.AddHours(1)) await rig.PollAt(t);
 
         Assert.Contains("checked every 60 minutes (next at 2026-12-07 19:00) to save credits", Assert.Single(rig.Log.Warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_last_catch_up_poll_estimate_uses_todays_final_poll()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 23, 12, 0));
+        var window = rig.Days.PollingWindows(new DateOnly(2026, 12, 23), daylightOnly: true)[^1];
+        var quarter = TimeSpan.FromMinutes(15);
+
+        Assert.Equal(rig.Planner.FinalPollFor(window), rig.Planner.EstimatePoll(window.End.AddMinutes(-5), quarter, 1));
+        Assert.Equal(Local(2026, 12, 23, 12, 30), rig.Planner.EstimatePoll(Local(2026, 12, 23, 12, 0), quarter, 2));
+        Assert.Equal(new DateOnly(2026, 12, 24), rig.Days.LocalDate(rig.Planner.EstimatePoll(window.End.AddMinutes(-5), quarter, 2)));
+    }
+
+    [Fact]
+    public async Task The_next_step_for_consumption_allows_for_the_generation_request_before_it()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir, consumption: true);
+        rig.Options.Budget.MaxCallsPerPoll = 2;
+        rig.Coverage.GenerationCoveredUntilUtc = Local(2026, 12, 23, 10, 45);
+
+        var next = rig.Engine.GetCatchUp();
+        Assert.True(next is { Consumption: true });
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.Equal(CoveragePlanner.CoveredAfterFetch(next.NextToUtc), rig.Coverage.ConsumptionCoveredUntilUtc);
+    }
+
+    /// <summary>Confirms only the first status of its first batch, then everything.</summary>
+    private sealed class ForgetfulPvOutput : IPvOutputApi
+    {
+        private bool _forgot;
+        public Task<BatchResult> AddBatchStatusAsync(IReadOnlyList<string> entries, CancellationToken ct)
+        {
+            var confirmed = _forgot ? entries : entries.Take(1);
+            _forgot = true;
+            return Task.FromResult(new BatchResult(BatchOutcome.Success, confirmed.ToDictionary(e => e[..14], _ => true)));
+        }
+        public Task<string> GetSystemAsync(CancellationToken ct) => Task.FromResult("Test,5000");
+    }
+
+    [Fact]
+    public async Task Unconfirmed_statuses_count_in_what_is_waiting_and_when_it_finishes()
+    {
+        using var dir = new TempDir();
+        var time = new FakeTimeProvider(Local(2026, 12, 23, 12, 0));
+        var options = new PvOutputOptions { MaxRequestsPerHour = 1 };
+        var uploader = new StatusUploader(new ForgetfulPvOutput(), new SentLog(dir.File("sent.json")), options, time, NullLogger.Instance);
+        var statuses = Enumerable.Range(1, 40).Select(i => new Status(new DateOnly(2026, 12, 23), new TimeOnly(8, 0).AddMinutes(5 * i), i, i, null, null, null)).ToList();
+
+        var summary = await uploader.UploadAsync(statuses, CancellationToken.None);
+        Assert.Equal(39, summary.Pending);
+        Assert.Equal("2026-12-23 08:10", summary.FirstPending);
+        var doneBy = summary.DoneByUtc;
+        Assert.True(doneBy > summary.RetryAtUtc);
+
+        while (summary.RetryAtUtc is { } at)
+        {
+            time.SetUtcNow(at);
+            summary = await uploader.UploadAsync(statuses, CancellationToken.None);
+        }
+        Assert.InRange(time.GetUtcNow() - doneBy!.Value, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public async Task Uploads_dont_wait_much_past_the_first_free_request()
+    {
+        using var dir = new TempDir();
+        var start = Local(2026, 12, 23, 12, 0);
+        var time = new FakeTimeProvider(start);
+        var options = new PvOutputOptions { MaxRequestsPerHour = 2 };
+        var uploader = new StatusUploader(new NullPvOutput(), new SentLog(dir.File("sent.json")), options, time, NullLogger.Instance);
+        List<Status> Statuses(int n) => Enumerable.Range(1, n).Select(i => new Status(new DateOnly(2026, 12, 23), new TimeOnly(0, 0).AddMinutes(5 * i), i, i, null, null, null)).ToList();
+
+        await uploader.UploadAsync(Statuses(1), CancellationToken.None);
+        time.SetUtcNow(start.AddMinutes(50));
+        await uploader.UploadAsync(Statuses(2), CancellationToken.None);
+        var summary = await uploader.UploadAsync(Statuses(100), CancellationToken.None);
+
+        Assert.InRange(summary.RetryAtUtc!.Value, start.AddMinutes(60), start.AddMinutes(66));
     }
 }
