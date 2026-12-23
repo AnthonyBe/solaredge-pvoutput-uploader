@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.7 — unreleased
+## 0.1.7 — 2026-12-24
 
 ### New version check
 - Once a day the service asks GitHub whether there's a newer version and says so in the log, with a warning in the Windows
