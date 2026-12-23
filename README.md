@@ -1098,7 +1098,8 @@ SolarEdgeUploader.exe status                credits used, last/next poll, today'
 ### Logs and data
 
 - `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as
-  `<<<`.
+  `<<<`. A normal stop or restart logs *"Service stopping"*. If a new *"started"* line has neither that nor a `FATAL`
+  line before it, the program was cut off: a crash, or the PC losing power.
 - Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
 - `<DataDirectory>\tokens.dat`: SolarEdge access, encrypted with Windows DPAPI (machine scope), readable only by
   Administrators and SYSTEM.

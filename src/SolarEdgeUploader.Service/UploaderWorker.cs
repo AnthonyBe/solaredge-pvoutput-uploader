@@ -45,6 +45,16 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
     }
 
     /// <summary>
+    /// Logs a requested stop (Stop-Service, a restart, Windows shutting down). A new start in the log without this line
+    /// before it means the last run ended abruptly: a crash, or the PC losing power.
+    /// </summary>
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        if (!Failed) logger.LogInformation("Service stopping: a stop or restart was requested, or Windows is shutting down.");
+        return base.StopAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// The Windows service lifetime is a ServiceBase; a non-zero ExitCode is what it reports to the SCM when it stops.
     /// (Calling Environment.Exit from here instead can deadlock with the host's own shutdown.)
     /// </summary>

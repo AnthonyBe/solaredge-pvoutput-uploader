@@ -16,6 +16,10 @@
 - `status` and `test` show SolarEdge's balance and when credits renew.
 - A 429 from a key with a monthly limit (`x-ratelimit-remaining-month: 0`) is now recognised as the credit limit.
 
+### Logging
+- The log records *"Service stopping"* when the service is stopped or restarted normally, so a crash or power cut (a
+  new start without that line before it) is easy to tell apart.
+
 ### Fixed
 - Running `install-service.ps1` when the service already exists (for example after moving the data folder) no longer
   fails with *"Updating the service failed (exit code 1639)"* and leaves the service stopped.
