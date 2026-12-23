@@ -61,21 +61,24 @@ $status = & $exe status 2>&1 | Out-String
 Write-Host $status
 Assert-That ($LASTEXITCODE -eq 0 -and $status -match 'site 1234567') "'status' works alongside the service"
 
-# A restart, and running the installer again (as when updating), must both add to today's log, never replace it.
-$logFile = Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' | Sort-Object Name | Select-Object -Last 1
-$marker = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),000  INFO [Test] written before the restart"
-Add-Content -LiteralPath $logFile.FullName -Value $marker -Encoding UTF8
+# A restart, and running the installer again (as when moving the data folder), must both add to the log, never replace
+# it. All the daily files are read as one, oldest first, so crossing midnight doesn't matter.
+function Get-ServiceLog {
+    Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' | Sort-Object Name | Get-Content -Encoding UTF8
+}
+$started = 'uploader .* started\. Site 1234567'
 foreach ($restart in @{ Name = 'a restart'; Run = { Restart-Service SolarEdgeUploader } },
                      @{ Name = 'running the installer again'; Run = { & (Join-Path $app 'install-service.ps1') } }) {
-    $before = @(Get-Content -LiteralPath $logFile.FullName -Encoding UTF8)
+    $before = @(Get-ServiceLog)
     & $restart.Run
     Start-Sleep -Seconds 10
-    $after = @(Get-Content -LiteralPath $logFile.FullName -Encoding UTF8)
+    $after = @(Get-ServiceLog)
     Write-Host "Log lines before $($restart.Name): $($before.Count); after: $($after.Count)"
     $kept = $after.Count -ge $before.Count -and -not (Compare-Object $before $after[0..($before.Count - 1)] -SyncWindow 0)
     Assert-That $kept "$($restart.Name) kept everything already in the log"
-    $all = @(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' | Get-Content -Encoding UTF8)
-    Assert-That (@($all -match 'uploader .* started\. Site 1234567').Count -gt @($before -match 'uploader .* started\. Site 1234567').Count) "$($restart.Name) added a new start to the log"
+    Assert-That (@($after -match $started).Count -eq @($before -match $started).Count + 1) "$($restart.Name) started the service once more"
+    Assert-That (@($after -match ' CRITICAL | FATAL ').Count -eq 0) "nothing fatal was logged after $($restart.Name)"
+    Assert-That ((Get-Service SolarEdgeUploader).Status -eq 'Running') "the service is running after $($restart.Name)"
     $path = (Get-CimInstance Win32_Service -Filter "Name='SolarEdgeUploader'").PathName
     Assert-That ($path -eq "`"$exe`" --config `"$(Join-Path $app 'uploader.json')`"") "the service's command line is right after $($restart.Name)"
 }
