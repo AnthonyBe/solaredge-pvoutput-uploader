@@ -176,12 +176,12 @@ The program is built on Microsoft .NET 10 for 64-bit Intel/AMD (x64) Windows. Wh
 | **Windows Server 2016, 2019, 2022 and 2025** (with Desktop Experience) | ✅ Yes. The automated build and tests run on Windows Server. |
 | **Windows 10 Enterprise LTSC 2019 / 2021**, **IoT Enterprise LTSC** | ✅ Yes. .NET 10 supports these long-term editions. |
 | **Windows 10 Home / Pro (22H2)** | ⚠️ Should work, but isn't supported. Microsoft ended support for these editions in October 2025, and .NET 10 doesn't officially support them. Problems that only happen on them may not be fixed. Upgrading to Windows 11 is recommended. |
-| **Windows on Arm** (for example Snapdragon laptops) | ⚠️ Not tested. Windows 11 on Arm can run x64 programs through emulation, so it may work. |
+| **Windows on Arm** (for example Snapdragon laptops) | ✅ On **Windows 11**. The same download runs through Windows' built-in x64 emulation, and every release is automatically installed and started as a service on Windows 11 on Arm before it's published. Windows 10 on Arm can't run it. |
 | **32-bit Windows**, **Windows 8.1 or older** | ❌ No. |
 
 To check your version: press **Windows key + R**, type `winver` and press **Enter**. To check it's 64-bit: open
 **Settings → System → About** and look at **System type**, which should say *64-bit operating system, x64-based
-processor*.
+processor* (or *ARM-based processor* on Windows on Arm).
 
 > **Are you the site owner?** Sign in at [monitoring.solaredge.com](https://monitoring.solaredge.com) and look at the
 > top bar. If you see only a **Sites** tab, that's normal for a homeowner. You still need to be the site's
@@ -269,26 +269,35 @@ think of them as the username and password for this program.
    - **Service:** **Monitoring API**.
    - Click **Next**.
 
-3. **Step 2 (access type).** Choose **Site Access**.
-   - Don't choose *Fleet Access*. It's for installers, and it won't be available on a homeowner account anyway.
+3. **Step 2 (Access Type).** Work down the page from top to bottom:
+   - **Select Access Type:** choose **Site Access**. Don't choose *External Fleet Access*: it's for companies that
+     manage many sites, and this program doesn't support it.
+   - **Select Scopes:** tick **both** `SITE_DATA` **and** `DEVICE_DATA`. The program needs both to read your
+     inverter's data.
+   - **Application Logo:** leave empty.
 
-4. Still in step 2, fill in the **OAuth** settings **exactly** as below. Copy and paste them so there are no typos.
+4. Further down the same page, fill in the addresses **exactly** as below. Copy and paste them so there are no typos.
 
-   | Field | What to enter |
+   | Field on the page | What to enter |
    |---|---|
-   | **Origin URL** | `http://localhost:8765` |
-   | **Redirect URI** | `http://localhost:8765/callback` |
-   | **Returned URL** | *(leave empty)* |
-   | **Scopes** | tick **both** `SITE_DATA` **and** `DEVICE_DATA` |
+   | **Allowed Origin URL(s)** | `http://localhost:8765` |
+   | **Allowed Redirect URL(s): Label** | `PVOutput Uploader` (required, but any name is fine) |
+   | **Allowed Redirect URL(s): URL** | `http://localhost:8765/callback` |
+   | **Allowed Returned URL(s)** | *(leave empty)* |
 
-   > The Redirect URI must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
+   Leave **Default** selected next to the redirect URL. You don't need any of the **+ Add** links.
+
+   > The redirect URL must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
    > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
 
-5. Click **Next** / **Create**.
-6. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
-   - Copy **both** into your Notepad window straight away.
+5. Click **Submit** at the bottom of the page.
+6. **Step 3 (Finished).** SolarEdge shows a **Client ID** and a **Client Secret**.
+   - Click the **copy button** to the right of each one, and paste **both** into your Notepad window straight away.
    - ⚠️ **The Client Secret is only shown once.** If you lose it, you'll have to generate a new one in the console.
    - Keep the Client Secret private, like a password.
+   - You don't need **Download as .env**: this program doesn't use that file. If you do download it, delete it once
+     you've finished setting up, because it contains your Client Secret.
+   - Check both values are in Notepad, tick **I have saved my credentials securely**, then click **Done**.
 
 7. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
    (the one showing *credits used of 2,000*). It shows the dates the current cycle covers, for example
@@ -910,7 +919,7 @@ Get-Service SolarEdgeUploader
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
 | `authorize`: SolarEdge's page says *"We couldn't verify your account. Please try again or contact support."* | You signed in with an **installer** login (common if you installed the system yourself). Site Access needs the site owner's **homeowner** login, the one you use in the mySolarEdge app. See *Installed the system yourself?* in [Before you start](#before-you-start-what-you-need). Recreating the application, clearing cookies or trying another browser won't help. |
 | SolarEdge sign-in says your login can't approve, or you can't see your site | You're not the site **owner**. See the note in [Before you start](#before-you-start-what-you-need). |
-| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The Redirect URI in your SolarEdge application and in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
+| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The **Allowed Redirect URL** in your SolarEdge application and the redirect URI in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
 | `test`: `PVOutput FAILED: … 401` | The PVOutput **API Key** or **System Id** in `uploader.json` is wrong, or API Access isn't enabled (Part 1). |
 | `test`: *"PVOutput's status interval is X min but PvOutput.StatusIntervalMinutes is Y"* | Make them the same (5 or 15). |
 | `test`: `SolarEdge FAILED: … 401` or *"Run 'SolarEdgeUploader.exe authorize'"* | Do Part 8 again. |
