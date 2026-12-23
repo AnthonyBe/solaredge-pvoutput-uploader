@@ -16,11 +16,21 @@
 - `status` and `test` show SolarEdge's balance and when credits renew.
 - A 429 from a key with a monthly limit (`x-ratelimit-remaining-month: 0`) is now recognised as the credit limit.
 
+### Fixed
+- Running `install-service.ps1` when the service already exists (for example after moving the data folder) no longer
+  fails with *"Updating the service failed (exit code 1639)"* and leaves the service stopped.
+
+### Windows on Arm
+- Windows 11 on Arm is supported, using the normal download. Every release is now tested as an installed service on
+  both x64 and Arm.
+
 ### Dependencies
 - Microsoft.Extensions.Hosting, Hosting.WindowsServices, Logging.Abstractions and System.Security.Cryptography.
   ProtectedData 10.0.15 → 10.0.16 (#19).
 
 ### Documentation
+- README: the steps for creating the SolarEdge application follow SolarEdge's page from top to bottom, including the
+  required redirect URL label and the **Submit** and **Done** buttons.
 - README: credits section, settings, Part 2 (the credit cycle day is now optional) and `test` output updated for
   SolarEdge's credit balance.
 - README: SolarEdge's *"We couldn't verify your account"* error at `authorize` means an installer login was used
