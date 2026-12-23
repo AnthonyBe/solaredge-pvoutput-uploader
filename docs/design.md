@@ -111,10 +111,23 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
 - **Gap re-fetch.** When new data arrives, the sun-up time between the old last data and the first new block is the
   gap. If it's at least an hour (shorter gaps are normal at dawn, and the overlap covers the rest), it's saved in
   `coverage.json` with two attempts: one hour later (to give an inverter that lost its connection time to upload what
-  it stored), and 24 hours after that. An attempt moves the generation cursor back to the gap's start, so the normal
-  catch-up path (12-hour requests, `MaxCallsPerPoll`, the planner's credit cap) fetches it, and the bucket merge and
-  sent log upload whatever changed. Gaps older than PVOutput accepts are dropped. Re-fetched blocks are older than the
+  it stored), and 24 hours after that if data is still missing. An attempt requests only the gap (`PlanGap`), after the
+  poll's normal requests and within the same caps; `FetchedUntilUtc` lets it carry on at the next poll. It's filled once no
+  daylight stretch of an hour or more is still missing. Until 0.1.7 an attempt moved the main cursor back instead, which
+  re-read everything after the gap too.
+  Gaps older than PVOutput accepts are dropped. Re-fetched blocks are older than the
   last data, so they never create a new gap.
+
+## New version check (UpdateChecker)
+
+`UpdateCheckWorker` asks GitHub's `releases/latest` at start-up and once a day, separately from the poll loop. It only
+reads the tag, ignores anything that isn't `X.Y.Z`, and always links to a fixed page rather than one from the reply. The
+answer is saved in `update-check.json`, which `status` reads. The first message about a version is a `Warning` (so it
+reaches the Windows Event Log); later ones are information. Failures are mentioned once per run and change nothing.
+
+There's deliberately no automatic update: the service runs as LocalSystem, so installing whatever a release contains
+would give anyone who took over the GitHub account full control of every user's PC. A pop-up would need a second program
+running in the user's session, because services can't show one.
 
 ## Catch-up logging (CatchUp)
 

@@ -122,12 +122,30 @@ is running late. The program can't tell these apart, but it can notice that noth
    outage uses about 15 credits a day instead of about 57.
 4. **It fills the gap when data comes back.** It goes back to polling every 15 minutes straight away. An inverter that
    only lost its connection usually stores its readings and sends them to SolarEdge once it's back online, sometimes
-   a while later. So the program fetches the missing period again about an hour after data returns, and once more the
-   next day, and uploads whatever has arrived. This works as far back as PVOutput accepts (14 days, or 90 with a
+   a while later. So the program fetches the missing period again about an hour after data returns and, if some is still
+   missing, once more the next day. It uploads whatever has arrived. This works as far back as PVOutput accepts (14 days, or 90 with a
    donation). If the inverter was switched off, there's nothing to fill in: it produced nothing in that time.
 
 Both the 3-hour wait and the hourly checks can be changed (`Budget.NoDataWarningHours` and
 `Budget.OutagePollMinutes` in the [settings](#settings)).
+
+### It tells you when there's a new version
+
+SolarEdge sometimes changes its API, and this program then needs an update to keep working. So once a day (and when it
+starts) it asks GitHub whether there's a newer version. If there is:
+
+- the log says so, once a day until you update, with a link
+- the first time, there's also a warning in the Windows Event Log
+- `status` shows it on its **Version** line
+- if SolarEdge refuses a request or sends something unexpected, or stops sending data, that message mentions the new
+  version too, because updating may be the fix.
+
+It never downloads or installs anything by itself: you decide when to update. The check only contacts GitHub, and sends
+nothing about you, your system or your solar data. To turn it off, set `"CheckForUpdates": false` in the
+[settings](#settings).
+
+Windows doesn't let a service show pop-up messages, so for an alert you'll notice, let GitHub email you
+([Part 14](#part-14-recommended-get-an-email-when-theres-a-new-version)).
 
 ### Why setup includes a "developer account" and a sign-in step
 
@@ -769,6 +787,15 @@ The program can only run while the PC is on and awake.
 
 If the PC does sleep or restart, the program catches up when it's back.
 
+### Part 14 (recommended): Get an email when there's a new version
+
+The program notes new versions in its log, but you might not look there often. GitHub can email you instead:
+
+1. Sign in to [GitHub](https://github.com), or create a free account.
+2. Open [this project's page](https://github.com/AnthonyBe/solaredge-pvoutput-uploader).
+3. At the top right, click **Watch**, then **Custom**.
+4. Tick **Releases** (only that one), and click **Apply**.
+
 **You're done.**
 
 ---
@@ -776,6 +803,9 @@ If the PC does sleep or restart, the program catches up when it's back.
 ## Updating to a new version
 
 Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't need to repeat Parts 1–3, 6, 8 or 11.
+To check whether there's a newer version, run `.\SolarEdgeUploader.exe status` and look at the **Version** line, or compare
+it with [Releases](../../releases).
+
 There are two ways to update: the **easy way** uses only windows and mouse clicks; the
 [PowerShell way](#updating-with-powershell) does the same with commands.
 
@@ -1068,6 +1098,7 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
 | `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path. |
 | `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
+| `CheckForUpdates` | `true` | Ask GitHub once a day whether there's a newer version, and say so in the log. See [It tells you when there's a new version](#it-tells-you-when-theres-a-new-version). |
 
 ### Free-tier credit maths (Sydney, December)
 
@@ -1102,7 +1133,7 @@ SolarEdgeUploader.exe authorize --code C --site S   finish an approval by hand (
 SolarEdgeUploader.exe validate              check uploader.json and exit
 SolarEdgeUploader.exe test                  PVOutput check + one SolarEdge read (1 credit); uploads nothing
 SolarEdgeUploader.exe test --no-solaredge   PVOutput check only
-SolarEdgeUploader.exe status                credits used, last/next poll, today's polling times
+SolarEdgeUploader.exe status                version, credits used, last/next poll, today's polling times
 (any command)  --config <file>              use a settings file other than uploader.json next to the exe
 ```
 
@@ -1113,9 +1144,11 @@ SolarEdgeUploader.exe status                credits used, last/next poll, today'
   line before it, the program was cut off: a crash, or the PC losing power.
 - Any line about something still to come (the next poll, a retry, a paused upload) says when it will happen. Times are
   in your `TimeZone`.
+- Lines written by a command you ran, not by the service, say so: for example `['status' command: SolarEdge]`.
 - Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
 - `<DataDirectory>\tokens.dat`: SolarEdge access, encrypted with Windows DPAPI (machine scope), readable only by
   Administrators and SYSTEM.
+- `<DataDirectory>\update-check.json`: the newest version found by the daily check.
 - `<DataDirectory>\credits.json`: the credit count for the SolarEdge developer account.
 - `<DataDirectory>\site-<id>\`: fetch progress (`coverage.json`) and fetched 15-minute data (`buckets\`) for one
   SolarEdge site.

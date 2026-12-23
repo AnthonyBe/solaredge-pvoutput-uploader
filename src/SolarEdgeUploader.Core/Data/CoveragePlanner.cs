@@ -86,7 +86,8 @@ public sealed class CoverageState(string path)
 /// that lost its internet connection usually keeps its readings and uploads them once it's back, so the period is
 /// fetched again later: <see cref="NextAttemptUtc"/> is when, and <see cref="AttemptsLeft"/> how many more times.
 /// </summary>
-public sealed record DataGap(DateTimeOffset FromUtc, DateTimeOffset ToUtc, DateTimeOffset NextAttemptUtc, int AttemptsLeft);
+/// <param name="FetchedUntilUtc">How far the current attempt has got, if it's spread over several polls.</param>
+public sealed record DataGap(DateTimeOffset FromUtc, DateTimeOffset ToUtc, DateTimeOffset NextAttemptUtc, int AttemptsLeft, DateTimeOffset? FetchedUntilUtc = null);
 
 /// <summary>
 /// Decides which time ranges to request from SolarEdge. Generation is only fetched in daylight (there is none at
@@ -143,6 +144,22 @@ public sealed class CoveragePlanner(DaylightWindows days, BudgetOptions budget, 
                 }
             }
         }
+        return result;
+    }
+
+    /// <summary>The daylight requests that cover a gap (or what's left of it), oldest first. Nothing after the gap is included.</summary>
+    public IReadOnlyList<TimeWindow> PlanGap(DateTimeOffset fromUtc, DateTimeOffset toUtc)
+    {
+        var range = new TimeWindow(QuarterHour.Floor(fromUtc), QuarterHour.Ceil(toUtc));
+        var result = new List<TimeWindow>();
+        for (var d = days.LocalDate(range.Start); d <= days.LocalDate(range.End); d = d.AddDays(1))
+            foreach (var w in days.DaylightPeriods(d))
+            {
+                if (range.Intersect(w) is not { } want) continue;
+                var wantEnd = QuarterHour.Ceil(want.End);
+                for (var start = QuarterHour.Floor(want.Start); start < wantEnd; start += MaxRequestSpan)
+                    result.Add(new TimeWindow(start, start + MaxRequestSpan < wantEnd ? start + MaxRequestSpan : wantEnd));
+            }
         return result;
     }
 

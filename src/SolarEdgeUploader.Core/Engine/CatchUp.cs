@@ -30,7 +30,8 @@ public sealed record CatchUp(bool Consumption, DateTimeOffset? FetchedUntilUtc, 
     {
         // What the next poll reaches of the stream that's behind; if it gets no further than the other one, that instead.
         var poll = work.Take(perPoll).ToList();
-        var next = poll.Where(w => w.Meters == consumption).DefaultIfEmpty(poll[0]).Select(w => w.Range).ToList();
-        return new CatchUp(consumption, fetchedUntilUtc, next[0].Start, next[^1].End, work.Count, perPoll, (work.Count + perPoll - 1) / perPoll);
+        var next = poll.Where(w => w.Meters == consumption).ToList();
+        if (next.Count == 0) next = poll;
+        return new CatchUp(consumption, fetchedUntilUtc, next[0].Range.Start, next[^1].Range.End, work.Count, perPoll, (work.Count + perPoll - 1) / perPoll);
     }
 }

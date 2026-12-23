@@ -223,8 +223,9 @@ public sealed class SolarEdgeClient(
 /// <summary>
 /// Keeps calls under a share of the tier's per-minute ceiling. SolarEdge uses fixed clock-minute windows, shared by
 /// every app on the developer account, so this leaves headroom (70% by default, as SolarEdge recommends).
+/// <c>onWait</c> is told when a call has to wait, and until when.
 /// </summary>
-public sealed class CallsPerMinuteLimiter(int callsPerMinute, TimeProvider time, double share = 0.7) : IDisposable
+public sealed class CallsPerMinuteLimiter(int callsPerMinute, TimeProvider time, double share = 0.7, Action<DateTimeOffset>? onWait = null) : IDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly int _allowed = Math.Max(1, (int)Math.Floor(callsPerMinute * share));
@@ -244,7 +245,9 @@ public sealed class CallsPerMinuteLimiter(int callsPerMinute, TimeProvider time,
                 var minute = now.ToUnixTimeSeconds() / 60;
                 if (minute != _minute) { _minute = minute; _count = 0; }
                 if (_count < _allowed) { _count++; return; }
-                await Task.Delay(TimeSpan.FromSeconds(60 - now.Second) + TimeSpan.FromMilliseconds(250), time, ct);
+                var wait = TimeSpan.FromSeconds(60 - now.Second) + TimeSpan.FromMilliseconds(250);
+                onWait?.Invoke(now + wait);
+                await Task.Delay(wait, time, ct);
             }
         }
         finally

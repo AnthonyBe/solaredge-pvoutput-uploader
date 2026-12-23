@@ -205,13 +205,8 @@ public class OutageTests
         var recovered = rig.Buckets.Load(new DateOnly(2026, 12, 7)).Single(b => b.StartUtc == Local(2026, 12, 7, 16, 0));
         Assert.Equal(500, recovered.EnergyWh);                                          // and the late readings were kept
         Assert.Equal(Local(2026, 12, 8, 11, 30), rig.Coverage.LastGenerationDataUtc);
-        var retry = Assert.Single(rig.Coverage.Gaps);                                 // one more try tomorrow
-        Assert.Equal(1, retry.AttemptsLeft);
-        Assert.Equal(Local(2026, 12, 9, 11, 30), retry.NextAttemptUtc);
-        Assert.Single(rig.Coverage.Gaps);                                              // re-fetched data didn't create a new gap
-
-        await rig.PollAt(Local(2026, 12, 9, 11, 30));
-        Assert.Empty(rig.Coverage.Gaps);
+        Assert.Empty(rig.Coverage.Gaps);                                                // filled: no second try, no new gap
+        Assert.Contains(rig.Log.Entries, e => e.Message == "Gap filled: SolarEdge now has the data for 2026-12-07 14:15 to 2026-12-08 10:00");
     }
 
     [Fact]
@@ -509,5 +504,140 @@ public class OutageTests
         var summary = await uploader.UploadAsync(Statuses(100), CancellationToken.None);
 
         Assert.InRange(summary.RetryAtUtc!.Value, start.AddMinutes(60), start.AddMinutes(66));
+    }
+
+    /// <summary>Up to date at 14:15 on 23 December, with a gap from 14 to 15 December due to be fetched again.</summary>
+    private static Rig UpToDateWithAnOldGap(TempDir dir)
+    {
+        var now = Local(2026, 12, 23, 14, 15);
+        var rig = Make(dir, now);
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 23, 0, 0), now);
+        rig.Coverage.GenerationCoveredUntilUtc = rig.Coverage.LastGenerationDataUtc = Local(2026, 12, 23, 14, 0);
+        rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 14, 45), now, 2)];
+        return rig;
+    }
+
+    [Fact]
+    public async Task Only_the_gap_is_fetched_again_not_everything_after_it()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.Equal(3, rig.SolarEdge.InverterCalls.Count);   // the regular one, then 14 December's evening and the 15th
+        Assert.All(rig.SolarEdge.InverterCalls.Skip(1), c => Assert.InRange(c.End, Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 14, 45)));
+        Assert.Equal(Local(2026, 12, 23, 14, 15), rig.Coverage.GenerationCoveredUntilUtc);   // the main cursor didn't move back
+        Assert.Null(rig.Engine.GetCatchUp());
+    }
+
+    [Fact]
+    public async Task A_gap_still_empty_is_tried_once_more_and_then_dropped()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+        var gap = Assert.Single(rig.Coverage.Gaps);
+        Assert.Equal((1, Local(2026, 12, 24, 14, 15), null), (gap.AttemptsLeft, gap.NextAttemptUtc, gap.FetchedUntilUtc));
+        Assert.Contains(rig.Log.Entries, e => e.Message.EndsWith("Trying once more at the first poll after 2026-12-24 14:15", StringComparison.Ordinal));
+
+        await rig.PollAt(Local(2026, 12, 24, 14, 15));
+        Assert.Empty(rig.Coverage.Gaps);
+        Assert.Contains(rig.Log.Entries, e => e.Message.Contains("won't be tried again", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_partly_filled_gap_is_tried_again()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 9, 0));   // still nothing 09:00-14:45
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.Equal(1, Assert.Single(rig.Coverage.Gaps).AttemptsLeft);
+    }
+
+    [Fact]
+    public async Task A_gap_cut_short_by_the_cap_carries_on_at_the_next_poll()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.Options.Budget.MaxCallsPerPoll = 2;
+
+        var first = await rig.Engine.PollAsync(CancellationToken.None);
+        Assert.True(first.MoreToFetch);
+        Assert.Equal((2, rig.SolarEdge.InverterCalls[1].End), (Assert.Single(rig.Coverage.Gaps).AttemptsLeft, rig.Coverage.Gaps[0].FetchedUntilUtc));
+
+        await rig.PollAt(rig.Time.GetUtcNow().AddMinutes(15));
+        Assert.True(rig.SolarEdge.InverterCalls[3].Start >= rig.SolarEdge.InverterCalls[1].End);   // nothing fetched twice
+        Assert.Equal(1, Assert.Single(rig.Coverage.Gaps).AttemptsLeft);
+        Assert.Single(rig.Log.Entries, e => e.Message.Contains("from SolarEdge again", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_catch_up_comes_before_an_old_gap()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir);
+        rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 11, 6, 30), Local(2026, 12, 12, 5, 30), rig.Time.GetUtcNow(), 2)];
+        var next = rig.Engine.GetCatchUp()!;
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.Equal(next.NextFromUtc, rig.SolarEdge.InverterCalls[0].Start);
+        Assert.Equal(next.NextToUtc, rig.SolarEdge.InverterCalls[^1].End);
+    }
+
+    [Fact]
+    public async Task The_outage_warning_is_logged_even_if_the_next_poll_time_cant_be_worked_out()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 7, 12, 0));
+        rig.Engine.NextPollAfter = _ => throw new IOException("locked");
+        rig.Engine.NewerVersionHint = () => " Version 9.9.9 is available";
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 7, 0, 0), BreakerTrips);
+        for (var t = Local(2026, 12, 7, 12, 0); t <= Local(2026, 12, 7, 18, 0); t = t.AddHours(1)) await rig.PollAt(t);
+
+        Assert.EndsWith("Version 9.9.9 is available", Assert.Single(rig.Log.Warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Staggered_uploads_finish_when_the_estimate_says()
+    {
+        using var dir = new TempDir();
+        var start = Local(2026, 12, 23, 12, 0);
+        var time = new FakeTimeProvider(start);
+        var uploader = new StatusUploader(new NullPvOutput(), new SentLog(dir.File("sent.json")), new PvOutputOptions { MaxRequestsPerHour = 2 }, time, NullLogger.Instance);
+        List<Status> Statuses(int n) => Enumerable.Range(1, n).Select(i => new Status(new DateOnly(2026, 12, 22), new TimeOnly(0, 0).AddMinutes(5 * i), i, i, null, null, null)).ToList();
+
+        await uploader.UploadAsync(Statuses(1), CancellationToken.None);
+        time.SetUtcNow(start.AddMinutes(50));
+        await uploader.UploadAsync(Statuses(2), CancellationToken.None);
+        var summary = await uploader.UploadAsync(Statuses(200), CancellationToken.None);
+        var doneBy = summary.DoneByUtc;
+        while (summary.RetryAtUtc is { } at)
+        {
+            time.SetUtcNow(at);
+            summary = await uploader.UploadAsync(Statuses(200), CancellationToken.None);
+        }
+
+        Assert.Equal(doneBy, time.GetUtcNow());
+    }
+
+    [Fact]
+    public void When_the_next_poll_only_does_generation_its_whole_range_is_shown()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 23, 6, 30), consumption: true);
+        rig.Options.Budget.MaxCallsPerPoll = 2;
+        rig.Coverage.GenerationCoveredUntilUtc = Local(2026, 12, 22, 19, 45);
+        rig.Coverage.ConsumptionCoveredUntilUtc = Local(2026, 12, 20, 12, 0);
+
+        var next = rig.Engine.GetCatchUp();
+
+        Assert.True(next is { Consumption: true });
+        Assert.Equal(Local(2026, 12, 23, 6, 30), next.NextToUtc);
     }
 }
