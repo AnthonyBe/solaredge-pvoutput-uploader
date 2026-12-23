@@ -27,6 +27,9 @@ public class OutageTests
         public HashSet<DateTimeOffset> Available { get; } = [];
         public List<TimeWindow> InverterCalls { get; } = [];
 
+        /// <summary>Overrides the answer to some requests (or throws); null for the normal one.</summary>
+        public Func<TimeWindow, string?>? Answer { get; set; }
+
         public void AddDaylight(DaylightWindows days, DateTimeOffset fromUtc, DateTimeOffset toUtc)
         {
             for (var t = QuarterHour.Floor(fromUtc); t < toUtc; t += QuarterHour.Length)
@@ -36,6 +39,7 @@ public class OutageTests
         public Task<string> GetInverterTelemetryAsync(TimeWindow range, IReadOnlyCollection<string> serials, CancellationToken ct)
         {
             InverterCalls.Add(range);
+            if (Answer?.Invoke(range) is { } answer) return Task.FromResult(answer);
             var blocks = Available.Where(t => t >= range.Start && t < range.End).Order().ToList();
             if (blocks.Count == 0) return Task.FromResult("{\"inverters\":{}}");
 
@@ -639,5 +643,118 @@ public class OutageTests
 
         Assert.True(next is { Consumption: true });
         Assert.Equal(Local(2026, 12, 23, 6, 30), next.NextToUtc);
+    }
+
+    private static bool IsOld(TimeWindow w) => w.End < Local(2026, 12, 20, 0, 0);
+
+    [Fact]
+    public async Task An_unreadable_answer_for_a_gap_counts_as_a_try_and_doesnt_fail_the_poll()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.SolarEdge.Answer = w => IsOld(w) ? "[]" : null;
+
+        for (var i = 0; i < 20; i++) await rig.PollAt(Local(2026, 12, 23, 14, 15).AddMinutes(15 * i));
+        Assert.Single(rig.SolarEdge.InverterCalls, IsOld);   // it costs a credit, so not at every poll
+        Assert.Equal(1, Assert.Single(rig.Coverage.Gaps).AttemptsLeft);
+
+        await rig.PollAt(Local(2026, 12, 24, 14, 15));
+        Assert.Empty(rig.Coverage.Gaps);
+        Assert.Equal(2, rig.SolarEdge.InverterCalls.Count(IsOld));
+    }
+
+    [Fact]
+    public async Task A_refused_gap_request_is_put_off_for_an_hour_without_losing_a_try()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.SolarEdge.Answer = w => IsOld(w) ? throw new SolarEdgeApiException(System.Net.HttpStatusCode.BadGateway, "502") : null;
+
+        await rig.PollAt(Local(2026, 12, 23, 14, 15));
+        await rig.PollAt(Local(2026, 12, 23, 14, 30));
+        Assert.Single(rig.SolarEdge.InverterCalls, IsOld);
+        var gap = Assert.Single(rig.Coverage.Gaps);
+        Assert.Equal((2, Local(2026, 12, 23, 15, 15)), (gap.AttemptsLeft, gap.NextAttemptUtc));
+
+        rig.SolarEdge.Answer = null;
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 14, 45));
+        await rig.PollAt(Local(2026, 12, 23, 15, 15));
+        Assert.Empty(rig.Coverage.Gaps);
+    }
+
+    [Fact]
+    public async Task One_bad_gap_doesnt_stop_the_next_from_being_fetched()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        var later = new DataGap(Local(2026, 12, 21, 9, 0), Local(2026, 12, 21, 12, 0), rig.Time.GetUtcNow(), 2);
+        rig.Coverage.Gaps = [.. rig.Coverage.Gaps, later];
+        rig.SolarEdge.AddDaylight(rig.Days, later.FromUtc, later.ToUtc);
+        rig.SolarEdge.Answer = w => IsOld(w) ? "[]" : null;
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.Equal(Local(2026, 12, 14, 17, 0), Assert.Single(rig.Coverage.Gaps).FromUtc);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task At_the_lowest_MaxCallsPerPoll_a_gap_is_still_filled(int cap, bool consumption)
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 23, 14, 15), consumption);
+        rig.Options.Budget.MaxCallsPerPoll = cap;
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 0, 0), Local(2026, 12, 23, 18, 0));
+        rig.Coverage.GenerationCoveredUntilUtc = rig.Coverage.LastGenerationDataUtc = Local(2026, 12, 23, 14, 0);
+        if (consumption) rig.Coverage.ConsumptionCoveredUntilUtc = Local(2026, 12, 23, 14, 0);
+        rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 14, 17, 0), Local(2026, 12, 15, 14, 45), Local(2026, 12, 23, 14, 15), 2)];
+
+        await rig.PollAt(Local(2026, 12, 23, 14, 15));
+        Assert.Equal(2, rig.SolarEdge.InverterCalls.Count);   // never more than one extra
+        await rig.PollAt(Local(2026, 12, 23, 14, 30));
+
+        Assert.Empty(rig.Coverage.Gaps);
+    }
+
+    [Fact]
+    public async Task The_extra_gap_request_still_respects_the_planners_limit()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+
+        await rig.Engine.PollAsync(CancellationToken.None, maxCalls: 1);
+
+        Assert.Single(rig.SolarEdge.InverterCalls);
+    }
+
+    [Fact]
+    public async Task A_gap_from_before_PVOutputs_limit_is_filled_once_the_useful_part_is()
+    {
+        using var dir = new TempDir();
+        var now = Local(2026, 12, 23, 14, 15);
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.Options.Budget.MaxCallsPerPoll = 40;
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 3, 0, 0), now);
+        rig.Coverage.Gaps = [new DataGap(Local(2026, 12, 3, 9, 0), Local(2026, 12, 22, 9, 0), now, 2)];
+
+        await rig.PollAt(now);
+
+        Assert.Empty(rig.Coverage.Gaps);
+        Assert.All(rig.SolarEdge.InverterCalls, c => Assert.True(c.Start >= Local(2026, 12, 10, 0, 0)));   // 14 days with today
+    }
+
+    [Fact]
+    public async Task A_dry_run_never_says_it_uploaded_anything()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.Options.PvOutput.DryRun = true;
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        await rig.Engine.UploadPendingAsync(CancellationToken.None);
+
+        Assert.Contains(rig.Log.Entries, e => e.Message.StartsWith("DRY RUN: would have uploaded ", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Log.Entries, e => e.Message.StartsWith("Uploaded", StringComparison.Ordinal));
     }
 }

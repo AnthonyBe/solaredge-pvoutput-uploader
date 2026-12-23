@@ -25,7 +25,7 @@ public class UpdateCheckerTests
         var handler = new FakeHandler((_, _) => respond());
         var time = new FakeTimeProvider(now ?? Now);
         var log = new ListLogger();
-        return new Rig(new UpdateChecker(new HttpClient(handler), Version.Parse(current), dir.File("update-check.json"), enabled, time, log), handler, time, log);
+        return new Rig(new UpdateChecker(new HttpClient(handler), Version.Parse(current), dir.File("update-check.json"), enabled, TestSupport.Sydney, time, log), handler, time, log);
     }
 
     private static Func<HttpResponseMessage> Tag(string tag) => () => FakeHandler.Json(HttpStatusCode.OK, $$"""{"tag_name":"{{tag}}","html_url":"https://example.invalid/"}""");
@@ -145,5 +145,60 @@ public class UpdateCheckerTests
         var request = Assert.Single(rig.Handler.Requests).Request;
         Assert.Equal(UpdateChecker.LatestReleaseApi, request.RequestUri!.ToString());
         Assert.Null(request.Headers.Authorization);
+    }
+
+    [Fact]
+    public async Task A_failed_check_is_tried_again_in_an_hour_and_a_good_one_in_a_day()
+    {
+        using var dir = new TempDir();
+        var online = false;
+        var rig = Make(dir, () => online ? Tag("v0.1.8")() : throw new HttpRequestException("no network yet"));
+
+        Assert.Equal(TimeSpan.FromHours(1), await rig.Checker.CheckAsync(CancellationToken.None));
+        Assert.EndsWith("Trying again at 2026-12-23 12:00", Assert.Single(rig.Log.Entries).Message, StringComparison.Ordinal);
+
+        online = true;
+        rig.Time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(TimeSpan.FromDays(1), await rig.Checker.CheckAsync(CancellationToken.None));
+        Assert.Equal(new Version(0, 1, 8), rig.Checker.Newer);
+    }
+
+    [Fact]
+    public async Task Offline_a_version_already_known_is_still_logged_once_a_day()
+    {
+        using var dir = new TempDir();
+        await Make(dir, Tag("v0.1.8")).Checker.CheckAsync(CancellationToken.None);
+        var offline = Make(dir, () => throw new HttpRequestException("no network"), now: Now.AddDays(1));
+
+        for (var hour = 0; hour < 25; hour++, offline.Time.Advance(TimeSpan.FromHours(1)))
+            await offline.Checker.CheckAsync(CancellationToken.None);
+
+        Assert.Equal(2, offline.Log.Entries.Count(e => e.Message.StartsWith("Version 0.1.8", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Restarting_while_GitHub_refuses_doesnt_keep_asking()
+    {
+        using var dir = new TempDir();
+        await Make(dir, () => FakeHandler.Json(HttpStatusCode.Forbidden, "{}")).Checker.CheckAsync(CancellationToken.None);
+
+        var restarted = Make(dir, Tag("v0.1.8"), now: Now.AddMinutes(20));
+        Assert.Equal(TimeSpan.FromMinutes(40), await restarted.Checker.CheckAsync(CancellationToken.None));
+
+        Assert.Empty(restarted.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task Status_only_says_up_to_date_after_a_check()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Tag("v0.1.7"));
+        Assert.Equal("(not checked for a new version yet)", rig.Checker.Summary);
+
+        await rig.Checker.CheckAsync(CancellationToken.None);
+
+        Assert.Equal("(up to date, checked 2026-12-23 11:00)", rig.Checker.Summary);
+        Assert.Contains("0.1.7 is available", Make(dir, Tag("v0.1.7"), current: "0.1.6").Checker.Summary, StringComparison.Ordinal);
+        Assert.Equal("(checking for new versions is off)", Make(dir, Tag("v0.1.7"), current: "0.1.6", enabled: false).Checker.Summary);
     }
 }

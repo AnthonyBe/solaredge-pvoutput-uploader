@@ -50,7 +50,7 @@ public sealed class AppServices : IDisposable
         var version = typeof(AppServices).Assembly.GetName().Version!;
         _github.DefaultRequestHeaders.UserAgent.ParseAdd("SolarEdgeUploader");
         Updates = new UpdateChecker(_github, new Version(version.Major, version.Minor, version.Build), Path.Combine(data, "update-check.json"),
-            options.CheckForUpdates, time, loggers.CreateLogger("Update"));
+            options.CheckForUpdates, zone, time, loggers.CreateLogger("Update"));
 
         ITokenProtector protector = OperatingSystem.IsWindows() ? new DpapiTokenProtector() : new PlainTextTokenProtector();
         Tokens = new TokenStore(Path.Combine(data, "tokens.dat"), protector);

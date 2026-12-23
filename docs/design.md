@@ -112,7 +112,9 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
   gap. If it's at least an hour (shorter gaps are normal at dawn, and the overlap covers the rest), it's saved in
   `coverage.json` with two attempts: one hour later (to give an inverter that lost its connection time to upload what
   it stored), and 24 hours after that if data is still missing. An attempt requests only the gap (`PlanGap`), after the
-  poll's normal requests and within the same caps; `FetchedUntilUtc` lets it carry on at the next poll. It's filled once no
+  poll's normal requests and within the same caps; `FetchedUntilUtc` lets it carry on at the next poll. A refused or
+  failed request puts the attempt off for an hour; an unreadable answer has cost a credit, so it counts as an attempt.
+  At the lowest `MaxCallsPerPoll` a due gap gets one request on top, or it would never be fetched. It's filled once no
   daylight stretch of an hour or more is still missing. Until 0.1.7 an attempt moved the main cursor back instead, which
   re-read everything after the gap too.
   Gaps older than PVOutput accepts are dropped. Re-fetched blocks are older than the
@@ -123,7 +125,8 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
 `UpdateCheckWorker` asks GitHub's `releases/latest` at start-up and once a day, separately from the poll loop. It only
 reads the tag, ignores anything that isn't `X.Y.Z`, and always links to a fixed page rather than one from the reply. The
 answer is saved in `update-check.json`, which `status` reads. The first message about a version is a `Warning` (so it
-reaches the Windows Event Log); later ones are information. Failures are mentioned once per run and change nothing.
+reaches the Windows Event Log); later ones are information. After a failure it tries again in an hour, and only the first
+of several failures in a row is logged. A failure changes nothing else.
 
 There's deliberately no automatic update: the service runs as LocalSystem, so installing whatever a release contains
 would give anyone who took over the GitHub account full control of every user's PC. A pop-up would need a second program
@@ -131,8 +134,8 @@ running in the user's session, because services can't show one.
 
 ## Catch-up logging (CatchUp)
 
-`UploaderEngine.GetCatchUp` reuses the coverage planner, so the log and `status` describe exactly the requests the next
-poll will make. The worker logs the goal once, progress and the next step after each poll that moves forward, and the
+`UploaderEngine.GetCatchUp` reuses the coverage planner, so the log and `status` describe exactly the normal
+requests the next poll will make. (Old gaps are fetched after those, and are listed separately.) The worker logs the goal once, progress and the next step after each poll that moves forward, and the
 end once nothing is left to fetch or upload. When the hourly PVOutput cap pauses uploads, `StatusUploader` works out when
 enough of the hour's requests expire, and the worker waits until then instead of trying every 5 minutes.
 

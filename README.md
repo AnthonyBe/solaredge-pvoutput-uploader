@@ -132,7 +132,8 @@ Both the 3-hour wait and the hourly checks can be changed (`Budget.NoDataWarning
 ### It tells you when there's a new version
 
 SolarEdge sometimes changes its API, and this program then needs an update to keep working. So once a day (and when it
-starts) it asks GitHub whether there's a newer version. If there is:
+starts) it asks GitHub whether there's a newer version. If GitHub can't be reached, it tries again an hour later. If
+there's a newer version:
 
 - the log says so, once a day until you update, with a link
 - the first time, there's also a warning in the Windows Event Log
@@ -1087,7 +1088,7 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | `Budget.DaylightOnly` | Free: on, paid: off | Only poll from the end of the first 15-minute block after sunrise until sunset, plus one final poll after sunset. Night-time generation is never requested either way. |
 | `Budget.CountTokenRefreshes` | `false` | Only used when SolarEdge's credit balance can't be read: treat each token refresh (every 2 hours while polling) as costing a credit. SolarEdge's balance already includes anything refreshes cost. |
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
-| `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
+| `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. At its lowest setting, a poll can make one more to fill an old gap. |
 | `Budget.NoDataWarningHours` | `3` | Hours of daylight with no new inverter data before it's treated as an outage: a warning (log and Windows Event Log) and slower polling. 1–24. See [When SolarEdge stops sending data](#when-solaredge-stops-sending-data). |
 | `Budget.OutagePollMinutes` | `60` | How often to check SolarEdge during an outage, 1–240. Never more often than the normal interval. |
 | `Budget.OverlapMinutes` | `30` | Re-read this much already-fetched data each poll to pick up late SolarEdge values (0–120). |

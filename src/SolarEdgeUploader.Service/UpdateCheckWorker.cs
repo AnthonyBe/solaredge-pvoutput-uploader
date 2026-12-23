@@ -1,5 +1,3 @@
-using SolarEdgeUploader.Core.Updates;
-
 namespace SolarEdgeUploader.Service;
 
 /// <summary>Checks for a new version at start-up and once a day, separately from the uploads so it can never hold them up.</summary>
@@ -11,8 +9,8 @@ public sealed class UpdateCheckWorker(AppServices app, ILogger<UpdateCheckWorker
         {
             try
             {
-                await app.Updates.CheckAsync(stoppingToken);
-                await Task.Delay(UpdateChecker.Interval, app.Time, stoppingToken);
+                var wait = await app.Updates.CheckAsync(stoppingToken);
+                await Task.Delay(wait, app.Time, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

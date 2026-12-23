@@ -63,6 +63,7 @@ public class TelemetryParserTests
     {
         var e = Assert.Throws<SolarEdgeApiException>(() => TelemetryParser.ParseInverters(json, []));
         Assert.Contains("Unexpected SolarEdge telemetry response", e.Message, StringComparison.Ordinal);
+        Assert.Equal(System.Net.HttpStatusCode.OK, e.Status);   // an answer, not a network failure: an update may fix it
     }
 
     [Theory]
