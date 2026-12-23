@@ -53,6 +53,10 @@ def parse(body):
             else:
                 current.output += line + "\n"
             continue
+        indented = re.match(r" {4}|\t", line)
+        if not in_comment and indented and may_be_code and not in_list and line.strip():
+            current.output += line + "\n"
+            continue
         if in_comment:
             _, end, line = line.partition("-->")
             if not end:
@@ -60,10 +64,6 @@ def parse(body):
             in_comment = False
         in_comment = any(m.group("open") for m in CODE_OR_COMMENT.finditer(line))
         line = CODE_OR_COMMENT.sub(lambda m: m.group("code") or "", line)
-        indented = re.match(r" {4}|\t", line)
-        if indented and may_be_code and not in_list and line.strip():
-            current.output += line + "\n"
-            continue
         may_be_code = not line.strip()
         if line.strip() and not line[0].isspace():
             in_list = bool(re.match(r"(?:[-*+]|\d+[.)]) ", line))
