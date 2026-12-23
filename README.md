@@ -269,28 +269,34 @@ think of them as the username and password for this program.
    - **Service:** **Monitoring API**.
    - Click **Next**.
 
-3. **Step 2 (access type).** Choose **Site Access**.
-   - Don't choose *Fleet Access*. It's for installers, and it won't be available on a homeowner account anyway.
+3. **Step 2 (Select Access Type).** Work down the page from top to bottom:
 
-4. Still in step 2, fill in the **OAuth** settings **exactly** as below. Copy and paste them so there are no typos.
+   1. **Select Access Type:** choose **Site Access**. Don't choose *External Fleet Access*: it's for companies that
+      manage many sites, and this program doesn't support it.
+   2. **Select Scopes:** tick **both** `SITE_DATA` **and** `DEVICE_DATA`. The program needs both to read your
+      inverter's data.
+   3. **Application Logo:** leave empty.
+   4. Fill in the addresses **exactly** as below. Copy and paste them so there are no typos.
 
-   | Field | What to enter |
-   |---|---|
-   | **Origin URL** | `http://localhost:8765` |
-   | **Redirect URI** | `http://localhost:8765/callback` |
-   | **Returned URL** | *(leave empty)* |
-   | **Scopes** | tick **both** `SITE_DATA` **and** `DEVICE_DATA` |
+      | Field on the page | What to enter |
+      |---|---|
+      | **Allowed Origin URL(s)** | `http://localhost:8765` |
+      | **Allowed Redirect URL(s): Label** | `PVOutput Uploader` (required, but any name is fine: it's just a label) |
+      | **Allowed Redirect URL(s): URL** | `http://localhost:8765/callback` |
+      | **Allowed Returned URL(s)** | *(leave empty)* |
 
-   > The Redirect URI must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
-   > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
+      Leave **Default** selected next to the redirect URL. You don't need any of the **+ Add** links.
 
-5. Click **Next** / **Create**.
-6. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
+      > The redirect URL must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
+      > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
+
+4. Click **Submit** at the bottom of the page.
+5. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
    - Copy **both** into your Notepad window straight away.
    - ⚠️ **The Client Secret is only shown once.** If you lose it, you'll have to generate a new one in the console.
    - Keep the Client Secret private, like a password.
 
-7. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
+6. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
    (the one showing *credits used of 2,000*). It shows the dates the current cycle covers, for example
    `1 Dec – 31 Dec` or `17 Nov – 16 Dec`. Write down the **day of the month it starts on** (`1` or `17` in those
    examples). The program needs it to know when SolarEdge resets your credits.
@@ -910,7 +916,7 @@ Get-Service SolarEdgeUploader
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
 | `authorize`: SolarEdge's page says *"We couldn't verify your account. Please try again or contact support."* | You signed in with an **installer** login (common if you installed the system yourself). Site Access needs the site owner's **homeowner** login, the one you use in the mySolarEdge app. See *Installed the system yourself?* in [Before you start](#before-you-start-what-you-need). Recreating the application, clearing cookies or trying another browser won't help. |
 | SolarEdge sign-in says your login can't approve, or you can't see your site | You're not the site **owner**. See the note in [Before you start](#before-you-start-what-you-need). |
-| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The Redirect URI in your SolarEdge application and in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
+| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The **Allowed Redirect URL** in your SolarEdge application and the redirect URI in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
 | `test`: `PVOutput FAILED: … 401` | The PVOutput **API Key** or **System Id** in `uploader.json` is wrong, or API Access isn't enabled (Part 1). |
 | `test`: *"PVOutput's status interval is X min but PvOutput.StatusIntervalMinutes is Y"* | Make them the same (5 or 15). |
 | `test`: `SolarEdge FAILED: … 401` or *"Run 'SolarEdgeUploader.exe authorize'"* | Do Part 8 again. |
