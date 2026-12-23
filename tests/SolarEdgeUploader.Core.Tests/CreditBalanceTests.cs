@@ -343,4 +343,60 @@ public class CreditBalanceTests
 
         Assert.Null(await new CreditSync(api, ledger, new BudgetOptions(), SydneyDays, new FakeTimeProvider(Now), NullLogger.Instance).SyncAsync(CancellationToken.None));
     }
+
+    [Fact]
+    public void A_cycle_ending_on_the_31st_returns_to_the_31st_after_February()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 31, new DateOnly(2027, 1, 15));
+        ledger.Sync(Balance(consumed: 10, cycleStart: "2026-12-31", cycleEnd: "2027-01-31"), Now);
+
+        ledger.Roll(new DateOnly(2027, 2, 1), new DateTimeOffset(2027, 2, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal(new DateTimeOffset(2027, 2, 28, 0, 0, 0, TimeSpan.Zero), ledger.CycleEndUtc(SydneyDays.LocalMidnight));
+        ledger.Roll(new DateOnly(2027, 3, 1), new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal(new DateTimeOffset(2027, 3, 31, 0, 0, 0, TimeSpan.Zero), ledger.CycleEndUtc(SydneyDays.LocalMidnight));
+    }
+
+    [Fact]
+    public void A_call_finishing_after_renewal_counts_in_the_new_cycle()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        ledger.Sync(Balance(consumed: 1700), Now);
+
+        var renewed = new DateTimeOffset(2027, 1, 1, 0, 0, 5, TimeSpan.Zero);
+        ledger.RecordCall(nowUtc: renewed);
+        ledger.Roll(new DateOnly(2027, 1, 1), renewed.AddMinutes(1));
+
+        Assert.Equal(1, ledger.Used);
+    }
+
+    [Fact]
+    public void An_older_balance_cant_replace_one_adopted_while_it_was_being_read()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        var before = ledger.Revision;
+
+        Assert.True(ledger.Sync(Balance(consumed: 101), Now, before));
+        Assert.False(ledger.Sync(Balance(consumed: 100), Now, before));
+
+        Assert.Equal(101, ledger.Used);
+        Assert.True(ledger.Sync(Balance(consumed: 90), Now, ledger.Revision));   // a genuine correction still applies
+    }
+
+    [Fact]
+    public async Task If_credits_keep_changing_it_counts_as_a_failed_read()
+    {
+        using var dir = new TempDir();
+        var ledger = new CreditLedger(dir.File("credits.json"), 1, new DateOnly(2026, 12, 23));
+        ledger.Sync(Balance(consumed: 100), Now);
+        var api = new ScriptedApi(() => { ledger.RecordCall(); return Balance(consumed: 100); });
+
+        Assert.Null(await new CreditSync(api, ledger, new BudgetOptions(), SydneyDays, new FakeTimeProvider(Now), NullLogger.Instance).SyncAsync(CancellationToken.None));
+
+        Assert.Equal(3, api.Calls);
+        Assert.Equal(103, ledger.Used);
+        Assert.False(ledger.BalanceAvailable);
+    }
 }

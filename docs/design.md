@@ -171,8 +171,8 @@ the developer account. It returns the plan, `allocated` (including mid-cycle upg
 
 - **When it's read:** at start-up, before every poll (after waking, before the final re-plan), after a 429 credit
   limit (to learn exactly when credits renew), hourly while out of credits (to notice a plan upgrade), and by
-  `status` and `test`. `status` only uses a saved access token that's still valid. It never refreshes, so it can't
-  rotate the refresh token and exit without saving it; otherwise it shows the last balance read.
+  `status` and `test`. `status` and `test` only use a saved access token that's still valid. They never refresh for
+  it, so they can't rotate the refresh token and exit without saving it. `status` otherwise shows the last balance.
 - **What it changes:** `CreditLedger.Sync` replaces the local count with `consumed`, the configured allocation with
   `allocated`, and the `BillingCycleDay` cycle with SolarEdge's dates. The planner then plans
   `allocated × BudgetFraction` up to SolarEdge's `cycleEnd`. The ledger rolls to a new cycle at that exact time (not
@@ -184,7 +184,8 @@ the developer account. It returns the plan, `allocated` (including mid-cycle upg
   local count carries on exactly as before 0.1.6. This is logged once per run. `CountTokenRefreshes` only reserves
   credits in that case, including after a later read fails: SolarEdge's balance already includes whatever refreshes cost.
 - **Races and bad answers:** if a call is recorded while the balance is being read, the balance may or may not include
-  it, so it's discarded and read again (three tries, then the local count stands until the next sync). An answer
+  it, and if another process adopts a balance meanwhile, that one may be newer. Either way it's discarded and read
+  again (three tries, then it counts as a failed read). An answer
   without a count or valid cycle dates is treated as a failed read.
 - **Limit reached but credits showing:** if SolarEdge refuses a call while its balance still shows credits, the refusal
   counts as a poll, so the retry waits for the normal interval.

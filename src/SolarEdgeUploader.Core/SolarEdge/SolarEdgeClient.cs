@@ -151,7 +151,7 @@ public sealed class SolarEdgeClient(
                 var body = await resp.Content.ReadAsStringAsync(ct);
                 if (resp.IsSuccessStatusCode)
                 {
-                    ledger.RecordCall();
+                    ledger.RecordCall(nowUtc: time.GetUtcNow());
                     logger.LogInformation("SolarEdge {Path} {From:yyyy-MM-dd HH:mm} → {To:yyyy-MM-dd HH:mm}: {Bytes} bytes (credits used this cycle: {Used})",
                         path, ForLog(range.Start), ForLog(range.End), body.Length, ledger.Used);
                     return body;

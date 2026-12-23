@@ -17,11 +17,7 @@ public static class Commands
         {
             var now = app.Time.GetUtcNow();
             var range = new TimeWindow(TelemetryParser.AlignToQuarterHour(now - TimeSpan.FromHours(2)), now);
-            if (await app.Credits.SyncAsync(CancellationToken.None) is { } balance)
-                Console.WriteLine($"SolarEdge credits OK: {app.Credits.Summary(balance)}.");
-            else
-                Console.WriteLine("SolarEdge credit balance: not available, so credits are counted locally (see the log line above).");
-            Console.WriteLine($"Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit; {app.Ledger.Used} used this cycle)...");
+            Console.WriteLine("Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit)...");
             var json = await app.SolarEdge.GetInverterTelemetryAsync(range, app.Options.SolarEdge.InverterSerials, CancellationToken.None);
             var buckets = TelemetryParser.ParseInverters(json, app.Options.SolarEdge.InverterSerials);
             Console.WriteLine($"SolarEdge OK: {buckets.Count} 15-minute values.");
@@ -44,6 +40,13 @@ public static class Commands
             Console.Error.WriteLine($"SolarEdge FAILED: {(e is TaskCanceledException ? "timed out" : e.Message)}");
             ok = false;
         }
+
+        // After the read above, which has renewed (and saved) the access token if it needed to. Never refreshes here, and
+        // still tried if that read failed, since a used-up allowance is one reason it might.
+        if (app.SiteId is not null)
+            Console.WriteLine(await app.Credits.SyncAsync(CancellationToken.None, allowTokenRefresh: false) is { } balance
+                ? $"SolarEdge credits OK: {app.Credits.Summary(balance)}."
+                : "SolarEdge credit balance: not available, so credits are counted locally (see the log line above).");
 
         return ok ? 0 : 1;
     }

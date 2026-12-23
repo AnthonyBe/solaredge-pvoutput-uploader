@@ -29,13 +29,14 @@ public sealed class CreditSync(ISolarEdgeApi api, CreditLedger ledger, BudgetOpt
         CreditBalance? balance;
         try
         {
-            // If a call is recorded while the balance is being read (the test command alongside the service), read again.
-            // If that keeps happening, the local count stands until the next sync.
+            // If a call is recorded or another balance adopted while this one is being read (a command alongside the
+            // service), read again. If that keeps happening, treat it as a failed read: the local count stands.
             for (var read = 1; ; read++)
             {
-                var callsBefore = ledger.CallsRecorded;
+                var revisionBefore = ledger.Revision;
                 balance = await api.GetCreditBalanceAsync(ct, allowTokenRefresh);
-                if (balance is null || ledger.Sync(balance, time.GetUtcNow(), callsBefore) || read == MaxReads) break;
+                if (balance is null || ledger.Sync(balance, time.GetUtcNow(), revisionBefore)) break;
+                if (read == MaxReads) throw new SolarEdgeApiException(null, "credits kept changing while the balance was being read");
             }
             if (balance is null && allowTokenRefresh) ledger.MarkBalanceUnavailable();
         }

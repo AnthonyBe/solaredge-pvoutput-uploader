@@ -83,11 +83,14 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 await Task.Delay(wait < cap ? wait : cap, app.Time, stoppingToken);
                 if (pendingUploads) pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;
                 await SafeKeepAliveAsync(stoppingToken);
-                if (plan.BudgetExhausted && await app.Credits.SyncAsync(stoppingToken) is not null
-                    && !app.Planner.Plan(app.Time.GetUtcNow(), app.Ledger, app.Coverage.LastGenerationDataUtc).BudgetExhausted) break;
+                if (plan.BudgetExhausted && await app.Credits.SyncAsync(stoppingToken) is not null)
+                {
+                    var fresh = app.Planner.Plan(app.Time.GetUtcNow(), app.Ledger, app.Coverage.LastGenerationDataUtc);
+                    if (!fresh.BudgetExhausted || fresh.NextPollUtc != plan.NextPollUtc) break;   // credits added, or a new renewal time
+                }
             }
             if (stoppingToken.IsCancellationRequested) break;
-            if (plan.BudgetExhausted) continue;   // re-plan: the cycle has rolled over, or credits were added
+            if (plan.BudgetExhausted) continue;   // re-plan: the cycle has rolled over, or the balance changed
 
             // Re-plan on waking: credits, the cycle or the final-poll reserve may have changed while waiting. SolarEdge's
             // balance is read first (free), so the plan uses its figures. Only poll if the poll is still due now, and only
@@ -116,7 +119,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 logger.LogError("{Message}", e.Message);
                 // Count it as a poll: if SolarEdge's balance lags and still shows credits, the retry waits for the normal
                 // interval instead of looping.
-                app.Ledger.RecordPoll(app.Time.GetUtcNow());
+                await SafeRecordPollAsync(stoppingToken);
                 await app.Credits.SyncAsync(stoppingToken);   // free even now: gives the exact time credits renew
                 pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;   // ranges fetched before the limit
                 continue;
@@ -126,10 +129,24 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             {
                 // Failed calls cost no credits; count it as a poll so the retry waits for the normal interval.
                 logger.LogWarning("SolarEdge poll failed: {Message}. Trying again at the next planned poll.", e.Message);
-                app.Ledger.RecordPoll(app.Time.GetUtcNow());
+                await SafeRecordPollAsync(stoppingToken);
             }
 
             pendingUploads = (await SafeUploadAsync(stoppingToken)).HasPending;
+        }
+    }
+
+    /// <summary>Records a failed poll. If even that can't be saved, waits a little, so the retry can't become a tight loop.</summary>
+    private async Task SafeRecordPollAsync(CancellationToken ct)
+    {
+        try
+        {
+            app.Ledger.RecordPoll(app.Time.GetUtcNow());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("Couldn't record the poll: {Message}", e.Message);
+            await Task.Delay(UploadRetry, app.Time, ct);
         }
     }
 

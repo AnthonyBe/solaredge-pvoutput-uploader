@@ -74,8 +74,11 @@ public sealed class CreditLedger
     /// </summary>
     public bool BalanceAvailable => Read(s => s.BalanceAvailable);
 
-    /// <summary>Calls recorded since the ledger was created. Compared around a balance read, to spot calls made during it.</summary>
-    public long CallsRecorded => Read(s => s.CallsRecorded);
+    /// <summary>
+    /// Goes up with every recorded call and every adopted balance. Compared around a balance read, to spot either
+    /// happening during it.
+    /// </summary>
+    public long Revision => Read(s => s.Revision);
 
     public int Used => Read(s => s.Used);
     public int TokenRefreshes => Read(s => s.TokenRefreshes);
@@ -100,29 +103,48 @@ public sealed class CreditLedger
         {
             using var _ = FileLock.Acquire(_lockPath);
             Reload();
-            if (_state.ServerCycleEndUtc is { } end)
+            if (_state.ServerCycleEndUtc is not null)
             {
-                if (nowUtc is not { } now || now < end) return;
-                var months = 1;
-                while (end.AddMonths(months) <= now) months++;
-                _state = new LedgerState
-                {
-                    CycleStart = DateOnly.FromDateTime(end.AddMonths(months - 1).UtcDateTime),
-                    ServerCycleEndUtc = end.AddMonths(months),
-                    ServerAllocated = _state.ServerAllocated,
-                    LastPollUtc = _state.LastPollUtc,
-                    CallsRecorded = _state.CallsRecorded,
-                };
+                var rolled = RollServerCycle(_state, nowUtc);
+                if (ReferenceEquals(rolled, _state)) return;
+                _state = rolled;
                 JsonFile.Write(_path, _state);
                 return;
             }
             if (_state.CycleStart >= start && File.Exists(_path)) return;
-            _state = _state.CycleStart >= start ? _state : new LedgerState { CycleStart = start, LastPollUtc = _state.LastPollUtc, CallsRecorded = _state.CallsRecorded };
+            _state = _state.CycleStart >= start ? _state : new LedgerState { CycleStart = start, LastPollUtc = _state.LastPollUtc, Revision = _state.Revision };
             JsonFile.Write(_path, _state);
         }
     }
 
-    public void RecordCall(int credits = 1) => Update(s => { s.Used += credits; s.CallsRecorded++; return s; });
+    /// <summary>The state for the SolarEdge cycle containing <paramref name="nowUtc"/>: <paramref name="s"/> itself if its cycle hasn't ended.</summary>
+    private static LedgerState RollServerCycle(LedgerState s, DateTimeOffset? nowUtc)
+    {
+        if (s.ServerCycleEndUtc is not { } end || nowUtc is not { } now || now < end) return s;
+        // Always counted from the end SolarEdge last gave, so a cycle ending on the 31st goes back to the 31st after a
+        // shorter month.
+        var anchor = s.ServerCycleAnchorUtc ?? end;
+        var months = 1;
+        while (anchor.AddMonths(months) <= now) months++;
+        return new LedgerState
+        {
+            CycleStart = DateOnly.FromDateTime(anchor.AddMonths(months - 1).UtcDateTime),
+            ServerCycleEndUtc = anchor.AddMonths(months),
+            ServerCycleAnchorUtc = anchor,
+            ServerAllocated = s.ServerAllocated,
+            LastPollUtc = s.LastPollUtc,
+            Revision = s.Revision,
+        };
+    }
+
+    /// <param name="nowUtc">When the call finished: if credits have renewed since the last <see cref="Roll"/>, it counts in the new cycle.</param>
+    public void RecordCall(int credits = 1, DateTimeOffset? nowUtc = null) => Update(s =>
+    {
+        s = RollServerCycle(s, nowUtc);
+        s.Used += credits;
+        s.Revision++;
+        return s;
+    });
 
     public void RecordTokenRefresh(bool countsAsCredit) => Update(s =>
     {
@@ -140,17 +162,18 @@ public sealed class CreditLedger
     /// is "reached" when consumption is at SolarEdge's hard cap, or at the allocation (overage is never used: it's
     /// billed).
     /// </summary>
-    /// <param name="callsBefore">
-    /// <see cref="CallsRecorded"/> from just before the balance was requested. If a call has been recorded since (by
-    /// the <c>test</c> command, say), there's no telling whether the balance includes it, so nothing is changed.
+    /// <param name="revisionBefore">
+    /// <see cref="Revision"/> from just before the balance was requested. If a call has been recorded since (by the
+    /// <c>test</c> command, say), there's no telling whether the balance includes it; if another balance has been
+    /// adopted, that one may be newer. Either way nothing is changed.
     /// </param>
     /// <returns>False if the balance was out of date and should be read again.</returns>
-    public bool Sync(CreditBalance balance, DateTimeOffset nowUtc, long? callsBefore = null)
+    public bool Sync(CreditBalance balance, DateTimeOffset nowUtc, long? revisionBefore = null)
     {
         var applied = false;
         Update(s =>
         {
-            if (callsBefore is { } before && s.CallsRecorded != before) return s;
+            if (revisionBefore is { } before && s.Revision != before) return s;
             applied = true;
             return Adopt(s, balance, nowUtc);
         });
@@ -166,10 +189,12 @@ public sealed class CreditLedger
     private static LedgerState Adopt(LedgerState s, CreditBalance balance, DateTimeOffset nowUtc)
     {
         var cycleStart = DateOnly.FromDateTime(balance.CycleStartUtc.UtcDateTime);
-        var next = cycleStart == s.CycleStart ? s : new LedgerState { CycleStart = cycleStart, LastPollUtc = s.LastPollUtc, CallsRecorded = s.CallsRecorded };
+        var next = cycleStart == s.CycleStart ? s : new LedgerState { CycleStart = cycleStart, LastPollUtc = s.LastPollUtc, Revision = s.Revision };
         next.Used = (int)Math.Min(balance.Consumed, int.MaxValue);
         next.ServerAllocated = balance.Allocated is { } a ? (int)Math.Min(a, int.MaxValue) : null;
         next.ServerCycleEndUtc = balance.CycleEndUtc;
+        next.ServerCycleAnchorUtc = balance.CycleEndUtc;
+        next.Revision++;
         next.ServerBalance = balance;
         next.ServerSyncedUtc = nowUtc;
         next.BalanceAvailable = true;
@@ -218,11 +243,12 @@ public sealed class CreditLedger
         public int TokenRefreshes { get; set; }
         public bool LimitReached { get; set; }
         public DateTimeOffset? LastPollUtc { get; set; }
-        public long CallsRecorded { get; set; }
+        public long Revision { get; set; }
 
         // From SolarEdge's credit balance (API 2.3.0), when it could be read.
         public int? ServerAllocated { get; set; }
         public DateTimeOffset? ServerCycleEndUtc { get; set; }
+        public DateTimeOffset? ServerCycleAnchorUtc { get; set; }   // the last end SolarEdge itself reported
         public CreditBalance? ServerBalance { get; set; }
         public DateTimeOffset? ServerSyncedUtc { get; set; }
         public bool BalanceAvailable { get; set; }

@@ -608,8 +608,7 @@ is still waiting. Do this instead:
 
    ```
    PVOutput OK: system 'My House' (6930 W), 5-minute status interval.
-   SolarEdge credits OK: 312 of 2,000 used, 1,688 left (plan FREE); credits renew 2027-01-01 11:00; on track to last the cycle.
-   Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit; 312 used this cycle)...
+   Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit)...
    SolarEdge OK: 9 15-minute values.
      2026-12-03 14:30       728 Wh      3330 W   227.1 V
      2026-12-03 14:45       764 Wh      2740 W   235.6 V
@@ -617,6 +616,7 @@ is still waiting. Do this instead:
    These would become PVOutput statuses like (energy here is only from the last 2 hours):
      20261203,16:15,3339,723
      ...
+   SolarEdge credits OK: 312 of 2,000 used, 1,688 left (plan FREE); credits renew 2027-01-01 11:00; on track to last the cycle.
    ```
 
    - The times should be in **your local time**.
