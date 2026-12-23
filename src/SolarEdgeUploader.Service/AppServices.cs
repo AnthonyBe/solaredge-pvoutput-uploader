@@ -54,7 +54,7 @@ public sealed class AppServices : IDisposable
             try { SiteId = Tokens.Load()?.SiteId; }
             catch (ReauthorizationRequiredException e) { log.LogWarning("{Message}", e.Message); }
         }
-        Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()));
+        Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()), time.GetUtcNow());
 
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));
         OAuth.Refreshed += () => Ledger.RecordTokenRefresh(options.Budget.CountTokenRefreshes);
@@ -71,10 +71,12 @@ public sealed class AppServices : IDisposable
         Coverage = new CoverageState(Path.Combine(siteDir, "coverage.json"));
         Sent = new SentLog(Path.Combine(pvoDir, "sent.json"));
         Planner = new PollPlanner(options.Budget, options.SolarEdge, Days);
+        Credits = new CreditSync(SolarEdge, Ledger, options.Budget, Days, time, loggers.CreateLogger("SolarEdge"));
         Slots = new SlotBuilder(Days, options.PvOutput.StatusIntervalMinutes, options.SolarEdge.UploadVoltage, options.SolarEdge.UploadConsumption);
         Uploader = new StatusUploader(PvOutput, Sent, options.PvOutput, time, loggers.CreateLogger("PVOutput"));
         Engine = new UploaderEngine(options, SolarEdge, Buckets, Coverage, new CoveragePlanner(Days, options.Budget, options.PvOutput),
             Slots, Uploader, Sent, Ledger, Days, time, loggers.CreateLogger("Engine"));
+        Engine.NextPollAfter = now => Planner.Plan(now, Ledger, Engine.LastDataForOutageCheck()).NextPollUtc;
     }
 
     public UploaderOptions Options { get; }
@@ -96,6 +98,7 @@ public sealed class AppServices : IDisposable
     public CoverageState Coverage { get; }
     public SentLog Sent { get; }
     public PollPlanner Planner { get; }
+    public CreditSync Credits { get; }
     public SlotBuilder Slots { get; }
     public StatusUploader Uploader { get; }
     public UploaderEngine Engine { get; }

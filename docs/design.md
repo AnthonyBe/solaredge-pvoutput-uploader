@@ -104,6 +104,10 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
   naming when data stopped and what to check.
 - **Back-off.** The planner polls no more often than `OutagePollMinutes` (default 60) while there's an outage. An
   outage day costs ~15 credits instead of ~57. Polling returns to normal at the first poll with new data.
+- **Not a catch-up.** After downtime the newest data is old only because newer data hasn't been asked for yet. While the
+  generation cursor is behind by more daylight than polling ever leaves (`CatchUp.IsBehind`: an hour more than the
+  longest poll interval), there's no outage: no warning and no back-off. 0.1.5 got this wrong and slowed catch-ups
+  down to hourly polls.
 - **Gap re-fetch.** When new data arrives, the sun-up time between the old last data and the first new block is the
   gap. If it's at least an hour (shorter gaps are normal at dawn, and the overlap covers the rest), it's saved in
   `coverage.json` with two attempts: one hour later (to give an inverter that lost its connection time to upload what
@@ -111,6 +115,15 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
   catch-up path (12-hour requests, `MaxCallsPerPoll`, the planner's credit cap) fetches it, and the bucket merge and
   sent log upload whatever changed. Gaps older than PVOutput accepts are dropped. Re-fetched blocks are older than the
   last data, so they never create a new gap.
+
+## Catch-up logging (CatchUp)
+
+`UploaderEngine.GetCatchUp` reuses the coverage planner, so the log and `status` describe exactly the requests the next
+poll will make. The worker logs the goal once, progress and the next step after each poll that moves forward, and the
+end once nothing is left to fetch or upload. When the hourly PVOutput cap pauses uploads, `StatusUploader` works out when
+enough of the hour's requests expire, and the worker waits until then instead of trying every 5 minutes.
+
+Log lines about future events always give the time.
 
 ## Turning buckets into statuses (SlotBuilder)
 
@@ -152,13 +165,57 @@ PVOutput stamps a status at the **end** of its interval, in local time. A bucket
 
 - Bearer token from `OAuthClient`; a 401 forces one refresh and one retry.
 - `CallsPerMinuteLimiter` keeps to 70% of the tier's calls-per-minute in fixed clock minutes.
-- 429 is split as SolarEdge documents: `x-ratelimit-remaining-minute: 0` = per-minute limit (wait for `Retry-After`,
-  retry once); otherwise = monthly credit limit (record it, stop until the cycle resets).
-- Successful calls are recorded in `credits.json`. Every read-change-save runs under a cross-process lock file
+- 429 is split as SolarEdge documents. Tier keys: `x-ratelimit-remaining-minute: 0` = per-minute limit (wait for
+  `Retry-After`, retry once); otherwise = monthly credit limit (record it, stop until the cycle resets). Keys with a
+  monthly limit send `x-ratelimit-remaining-month` / `-second` instead (API 2.1.0 docs): `remaining-month: 0` =
+  monthly credit limit.
+- Successful telemetry calls are recorded in `credits.json`. Every read-change-save runs under a cross-process lock file
   (`credits.json.lock`), so credits spent by the `test` command while the service runs are never lost. A new billing
   cycle already started on disk by another process is kept, not reset.
 - The HTTP client never follows redirects, and every credential-bearing URL must be `https://` (checked by `validate`
   and again before each request), so the PVOutput API key and SolarEdge tokens can't be sent anywhere else.
+
+## Credit balance (CreditSync, API 2.3.0)
+
+SolarEdge added `GET /accounts/credits` in API 2.3.0 (December 2026). It costs no credits (it does count toward the
+calls-per-minute limit), answers even when the credits are used up, and is account-level: it includes every app on
+the developer account. It returns the plan, `allocated` (including mid-cycle upgrades), `consumed`, `remaining`,
+`overageEnabled`/`overage`, `hardCap`, and the cycle start and end in UTC.
+
+- **When it's read:** at start-up, before every poll (after waking, before the final re-plan), after a 429 credit
+  limit (to learn exactly when credits renew), hourly while out of credits (to notice a plan upgrade), and by
+  `status` and `test`. `status` and `test` only use a saved access token that's still valid. They never refresh for
+  it, so they can't rotate the refresh token and exit without saving it. `status` otherwise shows the last balance.
+- **What it changes:** `CreditLedger.Sync` replaces the local count with `consumed`, the configured allocation with
+  `allocated`, and the `BillingCycleDay` cycle with SolarEdge's dates. The planner then plans
+  `allocated × BudgetFraction` up to SolarEdge's `cycleEnd`. The ledger rolls to a new cycle at that exact time (not
+  local midnight on the cycle day), assuming a one-month cycle until the next sync confirms it.
+- **Overage is never used.** It's billed, so the limit counts as reached at `allocated`, even when `overageEnabled`
+  would let calls continue to `hardCap`. The engine's per-call cap uses the synced allocation too. The log warns once
+  if overage is on, since other apps on the account could still use it.
+- **Fallback:** if the balance can't be read (a 404 for an account without a balance, a 403, network trouble), the
+  local count carries on exactly as before 0.1.6. This is logged once per run. `CountTokenRefreshes` only reserves
+  credits in that case, including after a later read fails: SolarEdge's balance already includes whatever refreshes cost.
+- **Races and bad answers:** if a call is recorded while the balance is being read, the balance may or may not include
+  it, and if another process adopts a balance meanwhile, that one may be newer. Either way it's discarded and read
+  again (three tries, then it counts as a failed read). An answer
+  without a count or valid cycle dates is treated as a failed read.
+- **Known limit:** if a command reads the balance while the service is still receiving a telemetry reply, that one call
+  can be counted twice. It errs on the safe side (one credit too many, never too few) and the next sync, before the
+  next poll, corrects it, so requests aren't locked across processes to prevent it.
+- **Limit reached but credits showing:** if SolarEdge refuses a call while its balance still shows credits, the refusal
+  counts as a poll, so the retry waits for the normal interval.
+- **Settings check:** once per run the log points out where `uploader.json` disagrees with SolarEdge: a different
+  plan (`Budget.Tier` still sets the calls-per-minute limit and daylight-only polling, so it should match), a
+  different `MonthlyCredits`, or a different cycle day. The balance is logged once a day.
+
+Other API 2.1–2.3 changes reviewed for this release, with no code change needed:
+
+- QUARTER_HOUR/HOUR requests more than a year back now return 400 (since 1 December 2026). The service never asks
+  for more than PVOutput accepts (90 days at most).
+- Time-series values can be `null` (no data) as well as `0`: the parser only takes numbers, so `null` is skipped.
+- Repeated hours at the end of daylight saving are now returned as two readings. Buckets are keyed by UTC, so both
+  are kept. They fall at night, so they never collide in PVOutput's local-time slots.
 
 ## OAuth (OAuthClient, TokenStore)
 

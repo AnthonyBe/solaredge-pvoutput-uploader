@@ -73,7 +73,7 @@ switch (command)
     case "status":
     {
         using var host = builder.Build();
-        return Commands.Status(host.Services.GetRequiredService<AppServices>());
+        return await Commands.StatusAsync(host.Services.GetRequiredService<AppServices>());
     }
     default:
         Console.Error.WriteLine($"Unknown command '{command}'. Commands: run (default), authorize, validate, test, status.");

@@ -126,6 +126,12 @@ public sealed class OAuthClient(HttpClient http, SolarEdgeOptions options, Token
         }
     }
 
+    /// <summary>
+    /// The saved access token if it's still valid, otherwise null. Never refreshes, so a command that only looks (such
+    /// as <c>status</c>) can't rotate the refresh token and then exit without having saved it.
+    /// </summary>
+    public string? SavedAccessToken() => store.Load() is { } saved && IsUsable(saved) ? saved.AccessToken : null;
+
     /// <summary>Refreshes if the refresh token hasn't been used for <see cref="KeepAliveInterval"/>. Returns true if it refreshed.</summary>
     public async Task<bool> KeepAliveAsync(CancellationToken ct)
     {

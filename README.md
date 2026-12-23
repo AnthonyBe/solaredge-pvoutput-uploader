@@ -66,8 +66,11 @@ of the month.
 By default it only plans to use **85%** of your allowance (1,700 of 2,000). The rest is room for you to run the
 `test` command or use the API yourself.
 
-SolarEdge doesn't report how many credits you've used, so the program keeps its own count. If SolarEdge ever says
-the limit has been reached, the program stops asking until the new month starts.
+Before every poll it asks SolarEdge how many credits are left (this check is free). The answer is SolarEdge's own
+count for your whole developer account, so it includes anything else using the same account, plus any extra credits
+after a plan upgrade. It also says exactly when your credits renew. If SolarEdge can't answer, the program carries on
+with its own count of the credits it has used. If the limit is ever reached, it stops asking until the credits renew.
+It never goes beyond your plan's allocation, even if your account allows (paid) overage.
 
 ### Why the data looks the way it does on PVOutput
 
@@ -94,7 +97,8 @@ the limit has been reached, the program stops asking until the new month starts.
 ### It recovers by itself
 
 - **Downtime.** If the PC is off or offline, the program catches up when it's back, as far back as PVOutput accepts
-  (14 days, or 90 with a PVOutput donation).
+  (14 days, or 90 with a PVOutput donation). The log shows its progress: see
+  [Following a catch-up in the log](#following-a-catch-up-in-the-log).
 - **No duplicates.** Each 5-minute point is sent once. It's only sent again if SolarEdge later corrects the value.
 - **Restarts after failures.** Network problems and errors from SolarEdge or PVOutput are logged and retried. If
   something more serious goes wrong, Windows restarts the program automatically.
@@ -176,12 +180,12 @@ The program is built on Microsoft .NET 10 for 64-bit Intel/AMD (x64) Windows. Wh
 | **Windows Server 2016, 2019, 2022 and 2025** (with Desktop Experience) | ✅ Yes. The automated build and tests run on Windows Server. |
 | **Windows 10 Enterprise LTSC 2019 / 2021**, **IoT Enterprise LTSC** | ✅ Yes. .NET 10 supports these long-term editions. |
 | **Windows 10 Home / Pro (22H2)** | ⚠️ Should work, but isn't supported. Microsoft ended support for these editions in October 2025, and .NET 10 doesn't officially support them. Problems that only happen on them may not be fixed. Upgrading to Windows 11 is recommended. |
-| **Windows on Arm** (for example Snapdragon laptops) | ⚠️ Not tested. Windows 11 on Arm can run x64 programs through emulation, so it may work. |
+| **Windows on Arm** (for example Snapdragon laptops) | ✅ On **Windows 11**. The same download runs through Windows' built-in x64 emulation, and every release is automatically installed and started as a service on Windows 11 on Arm before it's published. Windows 10 on Arm can't run it. |
 | **32-bit Windows**, **Windows 8.1 or older** | ❌ No. |
 
 To check your version: press **Windows key + R**, type `winver` and press **Enter**. To check it's 64-bit: open
 **Settings → System → About** and look at **System type**, which should say *64-bit operating system, x64-based
-processor*.
+processor* (or *ARM-based processor* on Windows on Arm).
 
 > **Are you the site owner?** Sign in at [monitoring.solaredge.com](https://monitoring.solaredge.com) and look at the
 > top bar. If you see only a **Sites** tab, that's normal for a homeowner. You still need to be the site's
@@ -269,33 +273,43 @@ think of them as the username and password for this program.
    - **Service:** **Monitoring API**.
    - Click **Next**.
 
-3. **Step 2 (access type).** Choose **Site Access**.
-   - Don't choose *Fleet Access*. It's for installers, and it won't be available on a homeowner account anyway.
+3. **Step 2 (Access Type).** Work down the page from top to bottom:
+   - **Select Access Type:** choose **Site Access**. Don't choose *External Fleet Access*: it's for companies that
+     manage many sites, and this program doesn't support it.
+   - **Select Scopes:** tick **both** `SITE_DATA` **and** `DEVICE_DATA`. The program needs both to read your
+     inverter's data.
+   - **Application Logo:** leave empty.
 
-4. Still in step 2, fill in the **OAuth** settings **exactly** as below. Copy and paste them so there are no typos.
+4. Further down the same page, fill in the addresses **exactly** as below. Copy and paste them so there are no typos.
 
-   | Field | What to enter |
+   | Field on the page | What to enter |
    |---|---|
-   | **Origin URL** | `http://localhost:8765` |
-   | **Redirect URI** | `http://localhost:8765/callback` |
-   | **Returned URL** | *(leave empty)* |
-   | **Scopes** | tick **both** `SITE_DATA` **and** `DEVICE_DATA` |
+   | **Allowed Origin URL(s)** | `http://localhost:8765` |
+   | **Allowed Redirect URL(s): Label** | `PVOutput Uploader` (required, but any name is fine) |
+   | **Allowed Redirect URL(s): URL** | `http://localhost:8765/callback` |
+   | **Allowed Returned URL(s)** | *(leave empty)* |
 
-   > The Redirect URI must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
+   Leave **Default** selected next to the redirect URL. You don't need any of the **+ Add** links.
+
+   > The redirect URL must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
    > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
 
-5. Click **Next** / **Create**.
-6. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
-   - Copy **both** into your Notepad window straight away.
+5. Click **Submit** at the bottom of the page.
+6. **Step 3 (Finished).** SolarEdge shows a **Client ID** and a **Client Secret**.
+   - Click the **copy button** to the right of each one, and paste **both** into your Notepad window straight away.
    - ⚠️ **The Client Secret is only shown once.** If you lose it, you'll have to generate a new one in the console.
    - Keep the Client Secret private, like a password.
+   - You don't need **Download as .env**: this program doesn't use that file. If you do download it, delete it once
+     you've finished setting up, because it contains your Client Secret.
+   - Check both values are in Notepad, tick **I have saved my credentials securely**, then click **Done**.
 
-7. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
-   (the one showing *credits used of 2,000*). It shows the dates the current cycle covers, for example
+7. **(Optional) Note your credit cycle start day.** The program reads your credit cycle from SolarEdge by itself.
+   This is only a fallback in case SolarEdge can't be asked. On the developer console's dashboard, the **Credit
+   cycle** panel (the one showing *credits used of 2,000*) shows the dates the current cycle covers, for example
    `1 Dec – 31 Dec` or `17 Nov – 16 Dec`. Write down the **day of the month it starts on** (`1` or `17` in those
-   examples). The program needs it to know when SolarEdge resets your credits.
+   examples).
 
-You should now also have: **Client ID**, **Client Secret** and **credit cycle start day**.
+You should now also have: **Client ID** and **Client Secret** (and, optionally, the credit cycle start day).
 
 ### Part 3: Find your location and time zone
 
@@ -490,7 +504,7 @@ The program reads its settings from a file called `uploader.json`. You'll make i
    | `"Latitude": -33.87` | your **latitude** (Part 3), a number without quotes, keep the minus sign if it has one | `"Latitude": -33.75` |
    | `"Longitude": 151.21` | your **longitude** (Part 3), a number without quotes | `"Longitude": 151.14` |
    | `"TimeZone": "Australia/Sydney"` | your **time zone name** (Part 3), inside the quotes | `"TimeZone": "Australia/Brisbane"` |
-   | `"BillingCycleDay": 1` | your **credit cycle start day** (Part 2, step 7), a number without quotes | `"BillingCycleDay": 17` |
+   | `"BillingCycleDay": 1` | optional: your **credit cycle start day** (Part 2, step 7), a number without quotes. Only used if SolarEdge can't be asked | `"BillingCycleDay": 17` |
 
    Leave everything else exactly as it is, with one exception:
 
@@ -604,7 +618,7 @@ is still waiting. Do this instead:
 
    ```
    PVOutput OK: system 'My House' (6930 W), 5-minute status interval.
-   Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit; 0 used this cycle)...
+   Reading SolarEdge inverter telemetry for the last 2 hours (uses 1 credit)...
    SolarEdge OK: 9 15-minute values.
      2026-12-03 14:30       728 Wh      3330 W   227.1 V
      2026-12-03 14:45       764 Wh      2740 W   235.6 V
@@ -612,6 +626,7 @@ is still waiting. Do this instead:
    These would become PVOutput statuses like (energy here is only from the last 2 hours):
      20261203,16:15,3339,723
      ...
+   SolarEdge credits OK: 312 of 2,000 used, 1,688 left (plan FREE); credits renew 2027-01-01 11:00; on track to last the cycle.
    ```
 
    - The times should be in **your local time**.
@@ -696,7 +711,8 @@ Wait about 20 minutes (during daylight), then check:
    cd 'C:\Program Files\SolarEdgeUploader'; .\SolarEdgeUploader.exe status
    ```
 
-   This shows credits used, the last and next poll, today's polling times, and when SolarEdge last had data
+   This shows SolarEdge's credit balance (used, left and when they renew), the last and next poll, today's polling
+   times, and when SolarEdge last had data
    (**Last data**). If that line says **NO DATA FROM SOLAREDGE**, see
    [When SolarEdge stops sending data](#when-solaredge-stops-sending-data).
 
@@ -731,7 +747,8 @@ Wait about 20 minutes (during daylight), then check:
    4. A bigger difference is only expected while a catch-up is still running: after the PC was off, or on the day you
       installed. The program fetches each whole day, from before sunrise, even if it started later. A short gap is
       filled at the next poll. After a long outage, catching up can take several polls, because each poll makes at
-      most a few requests to stay within the credit limits. `status` shows how far it has got (*Generation up to*).
+      most a few requests to stay within the credit limits. `status` shows how far it has got (*Generation up to* and
+      *Catching up*), and so does the log (see [Following a catch-up in the log](#following-a-catch-up-in-the-log)).
       Catch-up only goes back as far as PVOutput accepts: the last 14 days *including today* (so 13 days before
       today), or 90 with a donation. Days older than that stay missing. Otherwise, if a day is still out by more than about 0.2 kWh once it's caught up, see
       [Support](#support).
@@ -910,7 +927,7 @@ Get-Service SolarEdgeUploader
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
 | `authorize`: SolarEdge's page says *"We couldn't verify your account. Please try again or contact support."* | You signed in with an **installer** login (common if you installed the system yourself). Site Access needs the site owner's **homeowner** login, the one you use in the mySolarEdge app. See *Installed the system yourself?* in [Before you start](#before-you-start-what-you-need). Recreating the application, clearing cookies or trying another browser won't help. |
 | SolarEdge sign-in says your login can't approve, or you can't see your site | You're not the site **owner**. See the note in [Before you start](#before-you-start-what-you-need). |
-| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The Redirect URI in your SolarEdge application and in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
+| SolarEdge page shows a *redirect_uri* / *redirect URI mismatch* error | The **Allowed Redirect URL** in your SolarEdge application and the redirect URI in `uploader.json` must both be exactly `http://localhost:8765/callback`. |
 | `test`: `PVOutput FAILED: … 401` | The PVOutput **API Key** or **System Id** in `uploader.json` is wrong, or API Access isn't enabled (Part 1). |
 | `test`: *"PVOutput's status interval is X min but PvOutput.StatusIntervalMinutes is Y"* | Make them the same (5 or 15). |
 | `test`: `SolarEdge FAILED: … 401` or *"Run 'SolarEdgeUploader.exe authorize'"* | Do Part 8 again. |
@@ -921,7 +938,7 @@ Get-Service SolarEdgeUploader
 | Nothing new on PVOutput at night | Normal: no sun, no polls. The first poll is 15–30 minutes after sunrise. |
 | PVOutput's daily total is a little different from the SolarEdge app (for example 21,091 Wh vs 21.0 kWh) | Normal: the app shows one decimal place. Within 0.1 kWh is a match (see Part 12, step 6). |
 | PVOutput is 15–30 minutes behind the SolarEdge app | Normal: SolarEdge provides data in 15-minute blocks, and each block is uploaded at the first poll after it ends. It's at most 15 minutes when polls land on block boundaries. |
-| Log: *"monthly credit limit reached"* | Something else is also using your SolarEdge credits, or the plan changed. Polling resumes when the credit cycle resets. Lower `BudgetFraction` if you use the API for other things. |
+| Log: *"monthly credit limit reached"* | Something else is also using your SolarEdge credits (`status` shows SolarEdge's own count for the whole account), or the plan changed. Polling resumes when the credit cycle resets. Lower `BudgetFraction` if you use the API for other things. |
 
 Still stuck? See [Support](#support).
 
@@ -1032,13 +1049,13 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | `PvOutput.MaxRequestsPerHour` | `20` | PVOutput allows 60/hour per API key (300 with a donation), shared with any other uploader using the key. |
 | `PvOutput.DryRun` | `false` | Log what would be sent, send nothing. Nothing is recorded as sent, so turning it off uploads everything for real. |
 | **`"Budget": { … }`: SolarEdge credits and when to poll** | | |
-| `Budget.Tier` | `Free` | `Free`, `BusinessStarter`, `BusinessGrowth`, `BusinessPro`, or `Custom`. |
-| `Budget.MonthlyCredits` / `CallsPerMinute` | tier's | Override the tier's limits (required for `Custom`). |
-| `Budget.BillingCycleDay` | `1` | Day of the month your credits reset (see the developer console). |
+| `Budget.Tier` | `Free` | `Free`, `BusinessStarter`, `BusinessGrowth`, `BusinessPro`, or `Custom`. Sets the calls-per-minute limit and whether polling is daylight-only. The log warns if it doesn't match the plan SolarEdge reports. |
+| `Budget.MonthlyCredits` / `CallsPerMinute` | tier's | Override the tier's limits (required for `Custom`). SolarEdge's reported allocation is used instead of `MonthlyCredits` whenever the credit balance can be read. |
+| `Budget.BillingCycleDay` | `1` | Day of the month your credits reset. Only used if SolarEdge's credit balance can't be read; otherwise SolarEdge's cycle dates are used. |
 | `Budget.BudgetFraction` | `0.85` | Share of the monthly credits to plan for. The rest is headroom. |
 | `Budget.MinPollMinutes` / `MaxPollMinutes` | `15` / `120` | Bounds on the poll interval. |
 | `Budget.DaylightOnly` | Free: on, paid: off | Only poll from the end of the first 15-minute block after sunrise until sunset, plus one final poll after sunset. Night-time generation is never requested either way. |
-| `Budget.CountTokenRefreshes` | `false` | Treat a token refresh (every 2 hours while polling) as costing a credit. They didn't as of December 2026; if refreshes start showing in the console's credit usage, set this to `true` and the planner reserves credits for them. |
+| `Budget.CountTokenRefreshes` | `false` | Only used when SolarEdge's credit balance can't be read: treat each token refresh (every 2 hours while polling) as costing a credit. SolarEdge's balance already includes anything refreshes cost. |
 | `Budget.InitialBackfillDays` | `0` | How far back to fetch on the very first run (0 = today). |
 | `Budget.MaxCallsPerPoll` | `6` | Caps catch-up per poll; the rest is fetched on later polls. At least 2 with `UploadConsumption`. |
 | `Budget.NoDataWarningHours` | `3` | Hours of daylight with no new inverter data before it's treated as an outage: a warning (log and Windows Event Log) and slower polling. 1–24. See [When SolarEdge stops sending data](#when-solaredge-stops-sending-data). |
@@ -1068,13 +1085,13 @@ example, the service was installed part-way through) gets there sooner. Winter d
 credits allow the 15-minute minimum from the start. The program re-plans before every poll from
 what's actually been used, so a catch-up after downtime just slows polling a little for the rest of the cycle.
 
-Token refreshes (every 2 hours while polling) don't use credits. If SolarEdge ever starts charging for them, set
-`CountTokenRefreshes` to `true`: around 200 credits a month are then reserved for them and polling slows slightly.
-Even if it's left `false`, they would fit in the 15% headroom.
+All of this is planned from SolarEdge's own credit balance, which the program reads before every poll. That's free,
+and it includes any credits used by other apps on the same developer account, so a heavy user elsewhere just makes
+polling a little less frequent. Token refreshes (every 2 hours while polling) don't use credits, and if that ever
+changed it would show up in SolarEdge's balance too. `CountTokenRefreshes` only matters if the balance can't be read.
 
-If other apps use the same SolarEdge developer account, lower `BudgetFraction`. If SolarEdge reports the monthly
-limit is reached, the program stops calling until the next cycle, but still refreshes its access weekly so the
-approval doesn't lapse.
+If SolarEdge reports the monthly limit is reached, the program stops calling until the credits renew (SolarEdge says
+exactly when), but still refreshes its access weekly so the approval doesn't lapse.
 
 ### Commands
 
@@ -1092,7 +1109,10 @@ SolarEdgeUploader.exe status                credits used, last/next poll, today'
 ### Logs and data
 
 - `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as
-  `<<<`.
+  `<<<`. A normal stop or restart logs *"Service stopping"*. If a new *"started"* line has neither that nor a `FATAL`
+  line before it, the program was cut off: a crash, or the PC losing power.
+- Any line about something still to come (the next poll, a retry, a paused upload) says when it will happen. Times are
+  in your `TimeZone`.
 - Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
 - `<DataDirectory>\tokens.dat`: SolarEdge access, encrypted with Windows DPAPI (machine scope), readable only by
   Administrators and SYSTEM.
@@ -1126,6 +1146,26 @@ and with the data folder pinned in its environment.
 
 The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
 restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
+
+### Following a catch-up in the log
+
+After the program has been off for a while, it fetches the missing days from SolarEdge and uploads them to PVOutput,
+oldest first. These lines show where it's up to:
+
+| Line | What it tells you |
+|---|---|
+| *Catching up: …* | The goal: which period is missing, how many polls it takes, and about when the last one is. |
+| *Catch-up, next step at …* | Which period is fetched next, and when. |
+| *Uploaded … statuses to PVOutput, \<first\> to \<last\>* | Exactly what PVOutput has just accepted. Check these times on your PVOutput graph. |
+| *Catch-up progress: …* | How far it has got with SolarEdge and with PVOutput. |
+| *PVOutput uploads paused: … Continuing at …* | It has used its PVOutput requests for this hour (`PvOutput.MaxRequestsPerHour`). Normal after several days off. |
+| *Caught up: …* | Everything has been fetched **and** uploaded. |
+
+To see only these lines for today, in an administrator PowerShell:
+
+```powershell
+Select-String 'Catch|Caught|Uploaded|paused|Next SolarEdge' "C:\ProgramData\SolarEdgeUploader\logs\uploader-$(Get-Date -Format yyyy-MM-dd).log" | ForEach-Object Line
+```
 
 ### Moving the data folder
 
