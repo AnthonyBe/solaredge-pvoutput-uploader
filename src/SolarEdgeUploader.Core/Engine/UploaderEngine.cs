@@ -29,6 +29,9 @@ public sealed class UploaderEngine(
     TimeProvider time,
     ILogger logger)
 {
+    /// <summary>Given the time of the poll just made, when the next one is; for the outage warning.</summary>
+    public Func<DateTimeOffset, DateTimeOffset>? NextPollAfter { get; set; }
+
     /// <param name="maxCalls">Credits the planner allows this poll (what's left less the final-poll reserve); also capped by MaxCallsPerPoll.</param>
     public async Task<PollResult> PollAsync(CancellationToken ct, int? maxCalls = null)
     {
@@ -44,11 +47,7 @@ public sealed class UploaderEngine(
 
         // Generation first (daylight only), then consumption (whole days) on its own cursor. Each range is saved as
         // soon as it's fetched, so a later failure never makes an earlier, already-paid-for call be repeated.
-        var work = coveragePlanner.Plan(now, coverage.GenerationCoveredUntilUtc)
-            .Select(r => (Range: r, Meters: false))
-            .ToList();
-        if (options.SolarEdge.UploadConsumption)
-            work.AddRange(coveragePlanner.Plan(now, coverage.ConsumptionCoveredUntilUtc, wholeDays: true).Select(r => (Range: r, Meters: true)));
+        var work = PlanWork(now);
 
         // Generation data that's been merged is tracked even if a later request in this poll fails.
         try
@@ -58,7 +57,6 @@ public sealed class UploaderEngine(
                 if (calls + 1 > callCap || ledger.Used + 1 > ledger.Allocated(options.Budget.Limits.MonthlyCredits))
                 {
                     ledger.RecordPoll(now);
-                    logger.LogInformation("Made {Calls} SolarEdge calls this poll; the rest of the backlog is fetched on later polls", calls);
                     return new PollResult(calls, bucketCount, MoreToFetch: true);
                 }
 
@@ -71,6 +69,8 @@ public sealed class UploaderEngine(
                 var complete = fetched.Where(b => b.EndUtc <= now).ToList();
                 buckets.Merge(complete);
                 bucketCount += complete.Count;
+                logger.LogInformation("Fetched {What} data from SolarEdge for {From:yyyy-MM-dd HH:mm} to {To:yyyy-MM-dd HH:mm}: {Count} 15-minute values ({Used} credits used this cycle)",
+                    meters ? "consumption" : "generation", days.ToLocal(range.Start), days.ToLocal(range.End < now ? range.End : now), complete.Count, ledger.Used);
                 if (!meters)
                 {
                     fetchedGeneration = true;
@@ -95,6 +95,40 @@ public sealed class UploaderEngine(
         ledger.RecordPoll(now);
         return new PollResult(calls, bucketCount, MoreToFetch: false);
     }
+
+    /// <summary>The requests to make now: generation first (daylight only), then consumption (whole days).</summary>
+    private List<(TimeWindow Range, bool Meters)> PlanWork(DateTimeOffset now)
+    {
+        var work = coveragePlanner.Plan(now, coverage.GenerationCoveredUntilUtc).Select(r => (Range: r, Meters: false)).ToList();
+        if (options.SolarEdge.UploadConsumption)
+            work.AddRange(coveragePlanner.Plan(now, coverage.ConsumptionCoveredUntilUtc, wholeDays: true).Select(r => (Range: r, Meters: true)));
+        return work;
+    }
+
+    /// <summary>Where the catch-up is up to, or null when the data is up to date.</summary>
+    /// <param name="maxCalls">Credits the planner allows per poll, as for <see cref="PollAsync"/>.</param>
+    public CatchUp? GetCatchUp(int? maxCalls = null)
+    {
+        var now = time.GetUtcNow();
+        var work = PlanWork(now);
+        foreach (var meters in new[] { false, true })
+        {
+            var stream = work.Where(w => w.Meters == meters).Select(w => w.Range).ToList();
+            if (stream.Count == 0) continue;
+            var fetched = meters ? coverage.ConsumptionCoveredUntilUtc : coverage.GenerationCoveredUntilUtc;
+            if (!CatchUp.IsBehind(days, options.Budget, fetched ?? stream[0].Start, now)) continue;
+            var perPoll = Math.Max(1, Math.Min(options.Budget.MaxCallsPerPoll, maxCalls ?? int.MaxValue));
+            return CatchUp.From(meters, fetched, stream, work.Count, perPoll);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The newest inverter data, for deciding whether SolarEdge has an outage. Null while catching up: the newest data is
+    /// old then only because the newer data hasn't been asked for yet.
+    /// </summary>
+    public DateTimeOffset? LastDataForOutageCheck() =>
+        CatchUp.IsBehind(days, options.Budget, coverage.GenerationCoveredUntilUtc, time.GetUtcNow()) ? null : coverage.LastGenerationDataUtc;
 
     /// <summary>
     /// After a poll: records the newest inverter data, notices a daylight gap when data comes back (and schedules it
@@ -128,21 +162,29 @@ public sealed class UploaderEngine(
         foreach (var gap in gaps)
             logger.LogInformation(
                 "SolarEdge data is back: new data from {Back:yyyy-MM-dd HH:mm}, after none since {Since:yyyy-MM-dd HH:mm}. "
-                + "That period will be fetched again in about an hour, and again tomorrow, in case the inverter stored readings and sends them late",
-                days.ToLocal(gap.ToUtc), days.ToLocal(gap.FromUtc));
+                + "That period will be fetched again at the first poll after {First:yyyy-MM-dd HH:mm}, and once more a day after that (about {Second:yyyy-MM-dd HH:mm}), "
+                + "in case the inverter stored readings and sends them late",
+                days.ToLocal(gap.ToUtc), days.ToLocal(gap.FromUtc), days.ToLocal(gap.NextAttemptUtc), days.ToLocal(gap.NextAttemptUtc + DataOutage.SecondRefetchDelay));
     }
 
     private void WarnIfOutage(DateTimeOffset now, DateTimeOffset lastData)
     {
+        if (CatchUp.IsBehind(days, options.Budget, coverage.GenerationCoveredUntilUtc, now)) return;   // newer data not asked for yet
         var today = days.LocalDate(now);
         if (!DataOutage.IsOutage(days, options.Budget, lastData, now) || coverage.OutageWarnedOn == today) return;
 
         coverage.OutageWarnedOn = today;
+        var next = "";
+        if (NextPollAfter is not null)
+        {
+            ledger.RecordPoll(now);   // the next poll is planned from this one
+            next = string.Create(System.Globalization.CultureInfo.InvariantCulture, $" (next at {days.ToLocal(NextPollAfter(now)):yyyy-MM-dd HH:mm})");
+        }
         logger.LogWarning(
             "SolarEdge has had no data since {Since:yyyy-MM-dd HH:mm}: check in the SolarEdge app for any errors (e.g. \"Site not communicating\"), "
             + "check your inverter and its connection to SolarEdge, and check your internet connection. "
-            + "Until data comes back, SolarEdge is checked every {Minutes} minutes to save credits; any readings the inverter stored are fetched once it's back",
-            days.ToLocal(lastData), options.Budget.OutagePollMinutes);
+            + "Until data comes back, SolarEdge is checked every {Minutes} minutes{Next} to save credits; any readings the inverter stored are fetched once it's back",
+            days.ToLocal(lastData), options.Budget.OutagePollMinutes, next);
     }
 
     /// <summary>
@@ -185,7 +227,14 @@ public sealed class UploaderEngine(
 
         var summary = await uploader.UploadAsync(statuses, ct);
         if (summary.Sent > 0 || summary.Rejected > 0)
-            logger.LogInformation("Uploaded {Sent} statuses to PVOutput ({Rejected} rejected, {Pending} pending)", summary.Sent, summary.Rejected, summary.Pending);
+            logger.LogInformation("Uploaded {Sent} statuses to PVOutput{Range} ({Rejected} rejected, {Pending} pending)",
+                summary.Sent, summary.FirstSent is { } first ? $", {first} to {summary.LastSent}" : "", summary.Rejected, summary.Pending);
+
+        if (summary.RetryAtUtc is { } retry)
+            logger.Log(summary.DoneByUtc is null ? LogLevel.Warning : LogLevel.Information,
+                "PVOutput uploads paused: {Pending} statuses waiting{From} ({Why}). Continuing at {Retry:yyyy-MM-dd HH:mm}{Done}",
+                summary.Pending, summary.FirstPending is { } f ? $", starting with {f}" : "", summary.StoppedBecause ?? "PVOutput didn't confirm them", days.ToLocal(retry),
+                summary.DoneByUtc is { } done ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; these should all be uploaded by about {days.ToLocal(done):yyyy-MM-dd HH:mm}") : "");
 
         buckets.Prune(oldest.AddDays(-1));
         sent.Prune(oldest.AddDays(-1));

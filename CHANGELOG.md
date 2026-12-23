@@ -17,10 +17,19 @@
 - A 429 from a key with a monthly limit (`x-ratelimit-remaining-month: 0`) is now recognised as the credit limit.
 
 ### Logging
+- Catching up after the program was off is now clear in the log: the goal, what each poll fetched, which PVOutput
+  statuses were accepted (first and last time), how far it has got, the next step and when, about when the last poll is, and
+  *"Caught up"* once everything has been fetched and uploaded. `status` has a **Catching up** line. See
+  *Following a catch-up in the log* in the README.
+- Log lines about something still to come (next poll, retries, paused uploads, fetching a gap again) say when.
+- When the hourly PVOutput request limit pauses uploads, the log says so once, with the time they continue, instead of
+  a warning every 5 minutes.
 - The log records *"Service stopping"* when the service is stopped or restarted normally, so a crash or power cut (a
   new start without that line before it) is easy to tell apart.
 
 ### Fixed
+- Catching up is no longer mistaken for a SolarEdge outage. 0.1.5 logged *"no inverter data … checking every 60 min
+  until it's back"* and polled only once an hour until it had caught up.
 - Running `install-service.ps1` when the service already exists (for example after moving the data folder) no longer
   fails with *"Updating the service failed (exit code 1639)"* and leaves the service stopped.
 

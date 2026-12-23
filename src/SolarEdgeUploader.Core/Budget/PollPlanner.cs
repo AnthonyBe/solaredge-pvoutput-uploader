@@ -57,7 +57,7 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
             if (interval < backoff) interval = backoff;
             var since = TimeZoneInfo.ConvertTime(lastDataUtc!.Value, daylight.Zone);
             everyText = string.Create(CultureInfo.InvariantCulture,
-                $"no inverter data from SolarEdge since {since:yyyy-MM-dd HH:mm}; checking every {interval.TotalMinutes:F0} min until it's back");
+                $"no inverter data from SolarEdge since {since:yyyy-MM-dd HH:mm}; checking every {interval.TotalMinutes:F0} min to save credits");
         }
 
         var last = ledger.LastPollUtc;
@@ -149,6 +149,14 @@ public sealed class PollPlanner(BudgetOptions budget, SolarEdgeOptions solarEdge
         for (var d = daylight.LocalDate(from); daylight.LocalMidnight(d) < until; d = d.AddDays(1))
             count += daylight.PollingWindows(d, budget.EffectiveDaylightOnly).Count(w => w.End > from && w.End <= until && !IsContinued(w));
         return count;
+    }
+
+    /// <summary>About when the poll <paramref name="more"/> polls after <paramref name="poll"/> will be, at the same interval.</summary>
+    public DateTimeOffset EstimatePoll(DateTimeOffset poll, TimeSpan interval, int more)
+    {
+        if (interval <= TimeSpan.Zero) interval = TimeSpan.FromMinutes(budget.MinPollMinutes);
+        for (var i = 0; i < more; i++) poll = NextWindowStart(poll + interval) ?? poll + interval;
+        return poll;
     }
 
     /// <summary>The first moment at or after <paramref name="from"/> that falls inside a polling window.</summary>

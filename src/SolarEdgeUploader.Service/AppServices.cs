@@ -76,6 +76,7 @@ public sealed class AppServices : IDisposable
         Uploader = new StatusUploader(PvOutput, Sent, options.PvOutput, time, loggers.CreateLogger("PVOutput"));
         Engine = new UploaderEngine(options, SolarEdge, Buckets, Coverage, new CoveragePlanner(Days, options.Budget, options.PvOutput),
             Slots, Uploader, Sent, Ledger, Days, time, loggers.CreateLogger("Engine"));
+        Engine.NextPollAfter = now => Planner.Plan(now, Ledger, Engine.LastDataForOutageCheck()).NextPollUtc;
     }
 
     public UploaderOptions Options { get; }

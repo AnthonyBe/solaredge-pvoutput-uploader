@@ -152,7 +152,7 @@ public sealed class SolarEdgeClient(
                 if (resp.IsSuccessStatusCode)
                 {
                     ledger.RecordCall(nowUtc: time.GetUtcNow());
-                    logger.LogInformation("SolarEdge {Path} {From:yyyy-MM-dd HH:mm} → {To:yyyy-MM-dd HH:mm}: {Bytes} bytes (credits used this cycle: {Used})",
+                    logger.LogDebug("SolarEdge {Path} {From:yyyy-MM-dd HH:mm} → {To:yyyy-MM-dd HH:mm}: {Bytes} bytes (credits used this cycle: {Used})",
                         path, ForLog(range.Start), ForLog(range.End), body.Length, ledger.Used);
                     return body;
                 }
@@ -175,13 +175,13 @@ public sealed class SolarEdgeClient(
                     if (isCreditLimit)
                     {
                         ledger.MarkLimitReached();
-                        throw new CreditLimitReachedException("SolarEdge: monthly credit limit reached. Polling stops until the billing cycle resets.");
+                        throw new CreditLimitReachedException("SolarEdge: monthly credit limit reached.");
                     }
                     if (!retriedFor429)
                     {
                         retriedFor429 = true;
                         var wait = RetryAfter(resp) ?? UntilNextMinute();
-                        logger.LogWarning("SolarEdge per-minute rate limit hit; retrying in {Seconds:F0}s", wait.TotalSeconds);
+                        logger.LogWarning("SolarEdge per-minute rate limit hit; retrying in {Seconds:F0} s, at {At:yyyy-MM-dd HH:mm:ss}", wait.TotalSeconds, ForLog(time.GetUtcNow() + wait));
                         await Task.Delay(wait, time, ct);
                         continue;
                     }

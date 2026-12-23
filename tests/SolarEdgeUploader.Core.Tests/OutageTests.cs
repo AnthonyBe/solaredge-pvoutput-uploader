@@ -52,7 +52,7 @@ public class OutageTests
         public bool MetersFail { get; set; }
 
         public Task<string> GetMeterTelemetryAsync(TimeWindow range, CancellationToken ct) =>
-            MetersFail ? throw new HttpRequestException("meters down") : Task.FromResult("{}");
+            MetersFail ? throw new HttpRequestException("meters down") : Task.FromResult("{\"meters\":{}}");
     }
 
     private sealed class NullPvOutput : IPvOutputApi
@@ -282,5 +282,149 @@ public class OutageTests
 
         Assert.Contains(errors, e => e.Contains("NoDataWarningHours", StringComparison.Ordinal));
         Assert.Contains(errors, e => e.Contains("OutagePollMinutes", StringComparison.Ordinal));
+    }
+
+    /// <summary>The service was off from 14 December, 17:45, to 23 December, 11:00, while SolarEdge kept getting data.</summary>
+    private static Rig OffForNineDays(TempDir dir, bool consumption = false)
+    {
+        var now = Local(2026, 12, 23, 11, 0);
+        var rig = Make(dir, now, consumption);
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 0, 0), now);
+        rig.Coverage.GenerationCoveredUntilUtc = rig.Coverage.LastGenerationDataUtc = Local(2026, 12, 14, 17, 45);
+        if (consumption) rig.Coverage.ConsumptionCoveredUntilUtc = Local(2026, 12, 14, 17, 45);
+        return rig;
+    }
+
+    [Fact]
+    public async Task A_catch_up_reports_what_it_fetched_what_is_next_and_when_it_is_done()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir);
+        var start = rig.Engine.GetCatchUp();
+        Assert.NotNull(start);
+        Assert.Equal(Local(2026, 12, 14, 17, 45), start.FetchedUntilUtc);
+        Assert.Equal((start.RequestsLeft + 5) / 6, start.PollsLeft);
+
+        var polls = 0;
+        for (var c = start; c is not null; c = rig.Engine.GetCatchUp(), polls++)
+        {
+            Assert.True(polls < 10);
+            rig.SolarEdge.InverterCalls.Clear();
+            await rig.PollAt(rig.Time.GetUtcNow().AddMinutes(20));
+            Assert.Equal(c.NextFromUtc, rig.SolarEdge.InverterCalls[0].Start);   // it did what it said
+            if (rig.Engine.GetCatchUp() is not null) Assert.Equal(c.NextToUtc, rig.SolarEdge.InverterCalls[^1].End);
+        }
+
+        Assert.Equal(start.PollsLeft, polls);
+        Assert.Contains(rig.Log.Entries, e => e.Message.StartsWith("Fetched generation data from SolarEdge for 2026-12-14 17:15 to ", StringComparison.Ordinal));
+        Assert.Empty(rig.Log.Warnings);
+    }
+
+    [Fact]
+    public async Task A_catch_up_is_not_mistaken_for_an_outage()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir);
+
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        Assert.NotNull(rig.Engine.GetCatchUp());
+        var now = rig.Time.GetUtcNow();
+        Assert.Contains("no inverter data", rig.Planner.Plan(now, rig.Ledger, rig.Coverage.LastGenerationDataUtc).Reason, StringComparison.Ordinal);   // the 0.1.5 mistake
+        var plan = rig.Planner.Plan(now, rig.Ledger, rig.Engine.LastDataForOutageCheck());
+        Assert.DoesNotContain("no inverter data", plan.Reason, StringComparison.Ordinal);
+        Assert.True(plan.Interval < TimeSpan.FromMinutes(rig.Options.Budget.OutagePollMinutes));
+    }
+
+    [Fact]
+    public async Task A_real_outage_is_still_noticed_and_is_not_called_a_catch_up()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 7, 12, 0));
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 7, 0, 0), BreakerTrips);
+        for (var t = Local(2026, 12, 7, 12, 0); t <= Local(2026, 12, 7, 19, 0); t = t.AddHours(1)) await rig.PollAt(t);
+
+        Assert.Null(rig.Engine.GetCatchUp());
+        Assert.Equal(BreakerTrips, rig.Engine.LastDataForOutageCheck());
+        Assert.Single(rig.Log.Warnings);
+    }
+
+    [Fact]
+    public async Task Normal_polling_and_the_first_poll_of_the_day_are_not_a_catch_up()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 7, 18, 0));
+        await rig.PollAt(Local(2026, 12, 7, 20, 30));
+        rig.Time.SetUtcNow(Local(2026, 12, 8, 6, 0));
+        Assert.Null(rig.Engine.GetCatchUp());
+    }
+
+    [Fact]
+    public async Task With_consumption_the_catch_up_covers_both()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir, consumption: true);
+        var sawConsumption = false;
+        for (var i = 0; i < 15 && rig.Engine.GetCatchUp() is { } c; i++)
+        {
+            sawConsumption |= c.Consumption;
+            await rig.PollAt(rig.Time.GetUtcNow().AddMinutes(20));
+        }
+        Assert.True(sawConsumption);
+        Assert.Null(rig.Engine.GetCatchUp());
+    }
+
+    [Fact]
+    public async Task The_upload_summary_gives_the_first_and_last_status_times()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir);
+        await rig.PollAt(rig.Time.GetUtcNow());
+
+        var summary = await rig.Engine.UploadPendingAsync(CancellationToken.None);
+
+        Assert.StartsWith("2026-12-14 17:", summary.FirstSent, StringComparison.Ordinal);
+        Assert.Contains(rig.Log.Entries, e => e.Message.Contains($", {summary.FirstSent} to {summary.LastSent} (0 rejected", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task At_the_hourly_cap_uploads_pause_once_until_the_time_given()
+    {
+        using var dir = new TempDir();
+        var rig = OffForNineDays(dir);
+        rig.Options.PvOutput.MaxRequestsPerHour = 5;
+        await rig.PollAt(rig.Time.GetUtcNow());
+        var start = rig.Time.GetUtcNow();
+
+        var first = await rig.Engine.UploadPendingAsync(CancellationToken.None);
+
+        Assert.Equal(5 * rig.Options.PvOutput.BatchSize, first.Sent);
+        Assert.Equal(start.AddHours(1).AddSeconds(1), first.RetryAtUtc);
+        Assert.True(first.DoneByUtc > first.RetryAtUtc);   // more than another hour's worth
+        Assert.True(string.CompareOrdinal(first.FirstPending, first.LastSent) > 0);
+        Assert.Contains(rig.Log.Entries, e => e.Message.Contains("Continuing at 2026-12-23 12:00; these should all be uploaded by about", StringComparison.Ordinal));
+        Assert.Empty(rig.Log.Warnings);   // expected, so not a warning
+
+        // Trying at the times given finishes when it said it would.
+        var summary = first;
+        while (summary.RetryAtUtc is { } at)
+        {
+            rig.Time.SetUtcNow(at);
+            summary = await rig.Engine.UploadPendingAsync(CancellationToken.None);
+            Assert.True(summary.Sent > 0);
+        }
+        Assert.InRange(rig.Time.GetUtcNow() - first.DoneByUtc!.Value, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public async Task The_outage_warning_says_when_the_next_check_is()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 7, 12, 0));
+        rig.Engine.NextPollAfter = now => rig.Planner.Plan(now, rig.Ledger, rig.Engine.LastDataForOutageCheck()).NextPollUtc;
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 7, 0, 0), BreakerTrips);
+        for (var t = Local(2026, 12, 7, 12, 0); t <= Local(2026, 12, 7, 18, 0); t = t.AddHours(1)) await rig.PollAt(t);
+
+        Assert.Contains("checked every 60 minutes (next at 2026-12-07 19:00) to save credits", Assert.Single(rig.Log.Warnings), StringComparison.Ordinal);
     }
 }

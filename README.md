@@ -97,7 +97,8 @@ It never goes beyond your plan's allocation, even if your account allows (paid) 
 ### It recovers by itself
 
 - **Downtime.** If the PC is off or offline, the program catches up when it's back, as far back as PVOutput accepts
-  (14 days, or 90 with a PVOutput donation).
+  (14 days, or 90 with a PVOutput donation). The log shows its progress: see
+  [Following a catch-up in the log](#following-a-catch-up-in-the-log).
 - **No duplicates.** Each 5-minute point is sent once. It's only sent again if SolarEdge later corrects the value.
 - **Restarts after failures.** Network problems and errors from SolarEdge or PVOutput are logged and retried. If
   something more serious goes wrong, Windows restarts the program automatically.
@@ -737,7 +738,8 @@ Wait about 20 minutes (during daylight), then check:
    4. A bigger difference is only expected while a catch-up is still running: after the PC was off, or on the day you
       installed. The program fetches each whole day, from before sunrise, even if it started later. A short gap is
       filled at the next poll. After a long outage, catching up can take several polls, because each poll makes at
-      most a few requests to stay within the credit limits. `status` shows how far it has got (*Generation up to*).
+      most a few requests to stay within the credit limits. `status` shows how far it has got (*Generation up to* and
+      *Catching up*), and so does the log (see [Following a catch-up in the log](#following-a-catch-up-in-the-log)).
       Catch-up only goes back as far as PVOutput accepts: the last 14 days *including today* (so 13 days before
       today), or 90 with a donation. Days older than that stay missing. Otherwise, if a day is still out by more than about 0.2 kWh once it's caught up, see
       [Support](#support).
@@ -1100,6 +1102,8 @@ SolarEdgeUploader.exe status                credits used, last/next poll, today'
 - `<LogDirectory>\uploader-yyyy-MM-dd.log`: kept for 30 days. Every upload is logged as `>>>` and PVOutput's reply as
   `<<<`. A normal stop or restart logs *"Service stopping"*. If a new *"started"* line has neither that nor a `FATAL`
   line before it, the program was cut off: a crash, or the PC losing power.
+- Any line about something still to come (the next poll, a retry, a paused upload) says when it will happen. Times are
+  in your `TimeZone`.
 - Windows Event Log (Application, source `SolarEdgeUploader`): warnings and errors.
 - `<DataDirectory>\tokens.dat`: SolarEdge access, encrypted with Windows DPAPI (machine scope), readable only by
   Administrators and SYSTEM.
@@ -1133,6 +1137,26 @@ and with the data folder pinned in its environment.
 
 The service exits with a non-zero code if it can't continue (no authorisation, or an unexpected error), so Windows'
 restart-on-failure actions apply. Expected problems (network, SolarEdge or PVOutput errors) are logged and retried.
+
+### Following a catch-up in the log
+
+After the program has been off for a while, it fetches the missing days from SolarEdge and uploads them to PVOutput,
+oldest first. These lines show where it's up to:
+
+| Line | What it tells you |
+|---|---|
+| *Catching up: …* | The goal: which period is missing, how many polls it takes, and about when the last one is. |
+| *Catch-up, next step at …* | Which period is fetched next, and when. |
+| *Uploaded … statuses to PVOutput, \<first\> to \<last\>* | Exactly what PVOutput has just accepted. Check these times on your PVOutput graph. |
+| *Catch-up progress: …* | How far it has got with SolarEdge and with PVOutput. |
+| *PVOutput uploads paused: … Continuing at …* | It has used its PVOutput requests for this hour (`PvOutput.MaxRequestsPerHour`). Normal after several days off. |
+| *Caught up: …* | Everything has been fetched **and** uploaded. |
+
+To see only these lines for today, in an administrator PowerShell:
+
+```powershell
+Select-String 'Catch|Caught|Uploaded|paused|Next SolarEdge' "C:\ProgramData\SolarEdgeUploader\logs\uploader-$(Get-Date -Format yyyy-MM-dd).log" | ForEach-Object Line
+```
 
 ### Moving the data folder
 

@@ -104,6 +104,10 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
   naming when data stopped and what to check.
 - **Back-off.** The planner polls no more often than `OutagePollMinutes` (default 60) while there's an outage. An
   outage day costs ~15 credits instead of ~57. Polling returns to normal at the first poll with new data.
+- **Not a catch-up.** After downtime the newest data is old only because newer data hasn't been asked for yet. While the
+  generation cursor is behind by more daylight than polling ever leaves (`CatchUp.IsBehind`: an hour more than the
+  longest poll interval), there's no outage: no warning and no back-off. 0.1.5 got this wrong and slowed catch-ups
+  down to hourly polls.
 - **Gap re-fetch.** When new data arrives, the sun-up time between the old last data and the first new block is the
   gap. If it's at least an hour (shorter gaps are normal at dawn, and the overlap covers the rest), it's saved in
   `coverage.json` with two attempts: one hour later (to give an inverter that lost its connection time to upload what
@@ -111,6 +115,15 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
   catch-up path (12-hour requests, `MaxCallsPerPoll`, the planner's credit cap) fetches it, and the bucket merge and
   sent log upload whatever changed. Gaps older than PVOutput accepts are dropped. Re-fetched blocks are older than the
   last data, so they never create a new gap.
+
+## Catch-up logging (CatchUp)
+
+`UploaderEngine.GetCatchUp` reuses the coverage planner, so the log and `status` describe exactly the requests the next
+poll will make. The worker logs the goal once, progress and the next step after each poll that moves forward, and the
+end once nothing is left to fetch or upload. When the hourly PVOutput cap pauses uploads, `StatusUploader` works out when
+enough of the hour's requests expire, and the worker waits until then instead of trying every 5 minutes.
+
+Log lines about future events always give the time.
 
 ## Turning buckets into statuses (SlotBuilder)
 
