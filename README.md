@@ -269,34 +269,37 @@ think of them as the username and password for this program.
    - **Service:** **Monitoring API**.
    - Click **Next**.
 
-3. **Step 2 (Select Access Type).** Work down the page from top to bottom:
+3. **Step 2 (Access Type).** Work down the page from top to bottom:
+   - **Select Access Type:** choose **Site Access**. Don't choose *External Fleet Access*: it's for companies that
+     manage many sites, and this program doesn't support it.
+   - **Select Scopes:** tick **both** `SITE_DATA` **and** `DEVICE_DATA`. The program needs both to read your
+     inverter's data.
+   - **Application Logo:** leave empty.
 
-   1. **Select Access Type:** choose **Site Access**. Don't choose *External Fleet Access*: it's for companies that
-      manage many sites, and this program doesn't support it.
-   2. **Select Scopes:** tick **both** `SITE_DATA` **and** `DEVICE_DATA`. The program needs both to read your
-      inverter's data.
-   3. **Application Logo:** leave empty.
-   4. Fill in the addresses **exactly** as below. Copy and paste them so there are no typos.
+4. Further down the same page, fill in the addresses **exactly** as below. Copy and paste them so there are no typos.
 
-      | Field on the page | What to enter |
-      |---|---|
-      | **Allowed Origin URL(s)** | `http://localhost:8765` |
-      | **Allowed Redirect URL(s): Label** | `PVOutput Uploader` (required, but any name is fine: it's just a label) |
-      | **Allowed Redirect URL(s): URL** | `http://localhost:8765/callback` |
-      | **Allowed Returned URL(s)** | *(leave empty)* |
+   | Field on the page | What to enter |
+   |---|---|
+   | **Allowed Origin URL(s)** | `http://localhost:8765` |
+   | **Allowed Redirect URL(s): Label** | `PVOutput Uploader` (required, but any name is fine) |
+   | **Allowed Redirect URL(s): URL** | `http://localhost:8765/callback` |
+   | **Allowed Returned URL(s)** | *(leave empty)* |
 
-      Leave **Default** selected next to the redirect URL. You don't need any of the **+ Add** links.
+   Leave **Default** selected next to the redirect URL. You don't need any of the **+ Add** links.
 
-      > The redirect URL must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
-      > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
+   > The redirect URL must be **exactly** `http://localhost:8765/callback`: `http` (not `https`), `localhost`, the
+   > port `8765`, and `/callback` at the end. The program waits at this address when you approve access in Part 8.
 
-4. Click **Submit** at the bottom of the page.
-5. **Step 3 (credentials).** SolarEdge shows a **Client ID** and a **Client Secret**.
-   - Copy **both** into your Notepad window straight away.
+5. Click **Submit** at the bottom of the page.
+6. **Step 3 (Finished).** SolarEdge shows a **Client ID** and a **Client Secret**.
+   - Click the **copy button** to the right of each one, and paste **both** into your Notepad window straight away.
    - ⚠️ **The Client Secret is only shown once.** If you lose it, you'll have to generate a new one in the console.
    - Keep the Client Secret private, like a password.
+   - You don't need **Download as .env**: this program doesn't use that file. If you do download it, delete it once
+     you've finished setting up, because it contains your Client Secret.
+   - Check both values are in Notepad, tick **I have saved my credentials securely**, then click **Done**.
 
-6. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
+7. **Find your credit cycle start day.** On the developer console's dashboard, look at the **Credit cycle** panel
    (the one showing *credits used of 2,000*). It shows the dates the current cycle covers, for example
    `1 Dec – 31 Dec` or `17 Nov – 16 Dec`. Write down the **day of the month it starts on** (`1` or `17` in those
    examples). The program needs it to know when SolarEdge resets your credits.
