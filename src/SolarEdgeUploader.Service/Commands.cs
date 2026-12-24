@@ -96,6 +96,8 @@ public static class Commands
         try { tokens = app.Tokens.Load(); }
         catch (ReauthorizationRequiredException e) { tokenProblem = e.Message; }
 
+        var running = typeof(Commands).Assembly.GetName().Version?.ToString(3);
+        Console.WriteLine($"Version:           {running}  {app.Updates.Summary}");
         Console.WriteLine($"Tier:              {app.Options.Budget.Tier} ({limits.MonthlyCredits} credits/month, {limits.CallsPerMinute} calls/min) in uploader.json");
         if (balance is not null)
         {

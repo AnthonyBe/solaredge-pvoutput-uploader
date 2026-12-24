@@ -5,7 +5,8 @@ using System.Text;
 namespace SolarEdgeUploader.Service;
 
 /// <summary>Daily log files (uploader-yyyy-MM-dd.log), keeping the last N days.</summary>
-public sealed class RollingFileLoggerProvider(string directory, int keepDays) : ILoggerProvider
+/// <param name="command">The command being run (e.g. <c>status</c>), shown on its lines so they aren't taken for the service's; null for the service.</param>
+public sealed class RollingFileLoggerProvider(string directory, int keepDays, string? command = null) : ILoggerProvider
 {
     private readonly Lock _gate = new();
     private readonly ConcurrentDictionary<string, Logger> _loggers = new();
@@ -19,7 +20,7 @@ public sealed class RollingFileLoggerProvider(string directory, int keepDays) : 
         var line = new StringBuilder()
             .Append(now.ToString("yyyy-MM-dd HH:mm:ss,fff", CultureInfo.InvariantCulture)).Append(' ')
             .Append(level switch { LogLevel.Information => " INFO", LogLevel.Warning => " WARN", LogLevel.Error => "ERROR", LogLevel.Critical => "FATAL", LogLevel.Debug => "DEBUG", _ => "TRACE" })
-            .Append(" [").Append(category[(category.LastIndexOf('.') + 1)..]).Append("] ")
+            .Append(" [").Append(command is null ? "" : $"'{command}' command: ").Append(category[(category.LastIndexOf('.') + 1)..]).Append("] ")
             .Append(message);
         if (ex is not null) line.AppendLine().Append(ex);
 

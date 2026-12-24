@@ -157,14 +157,32 @@ public sealed class StatusUploader(IPvOutputApi api, SentLog sent, PvOutputOptio
         {
             var cap = options.MaxRequestsPerHour;
             var batches = queue.Count + (unconfirmed.Count + options.BatchSize - 1) / options.BatchSize;
-            var enough = _requests.ElementAt(Math.Min(batches, cap) - 1);
-            var latest = _requests.Peek() + RetryDelay;
-            var retryAt = (enough < latest ? enough : latest) + TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
+            var retryAt = RetryAt(_requests, batches);
             return Stop($"this hour's {cap} PVOutput requests are used up (PvOutput.MaxRequestsPerHour)") with
             {
                 RetryAtUtc = retryAt,
-                DoneByUtc = enough + TimeSpan.FromHours(1 + (batches - 1) / cap) + TimeSpan.FromSeconds(1),
+                DoneByUtc = EstimateDone(batches),
             };
+        }
+    }
+
+    private DateTimeOffset RetryAt(Queue<DateTimeOffset> requests, int batches)
+    {
+        var enough = requests.ElementAt(Math.Min(batches, options.MaxRequestsPerHour) - 1);
+        var latest = requests.Peek() + RetryDelay;
+        return (enough < latest ? enough : latest) + TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
+    }
+
+    /// <summary>When the last batch goes, following the same retries as the real thing and assuming each request succeeds at once.</summary>
+    private DateTimeOffset EstimateDone(int batches)
+    {
+        var requests = new Queue<DateTimeOffset>(_requests);
+        while (true)
+        {
+            var at = RetryAt(requests, batches);
+            while (requests.Count > 0 && at - requests.Peek() >= TimeSpan.FromHours(1)) requests.Dequeue();
+            for (; batches > 0 && requests.Count < options.MaxRequestsPerHour; batches--) requests.Enqueue(at);
+            if (batches == 0) return at;
         }
     }
 

@@ -318,11 +318,14 @@ public class SolarEdgeClientTests
     public async Task Calls_per_minute_limiter_holds_calls_beyond_its_share()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 3, 0, 0, 5, TimeSpan.Zero));
-        using var limiter = new CallsPerMinuteLimiter(10, time);   // 70% of 10 = 7 per clock minute
+        var waits = new List<DateTimeOffset>();
+        using var limiter = new CallsPerMinuteLimiter(10, time, onWait: waits.Add);   // 70% of 10 = 7 per clock minute
 
         for (var i = 0; i < 7; i++) await limiter.WaitAsync(CancellationToken.None);
+        Assert.Empty(waits);
         var eighth = limiter.WaitAsync(CancellationToken.None);
         Assert.False(eighth.IsCompleted);
+        Assert.Equal(new DateTimeOffset(2026, 12, 3, 0, 1, 0, 250, TimeSpan.Zero), Assert.Single(waits));
 
         time.Advance(TimeSpan.FromSeconds(50));
         await Task.Yield();

@@ -17,6 +17,9 @@ public sealed class UploaderOptions
     /// <summary>IANA or Windows time zone id of the site, e.g. <c>Australia/Sydney</c>. Defaults to the PC's zone.</summary>
     public string? TimeZone { get; set; }
 
+    /// <summary>Check GitHub once a day for a newer version of this program and say so in the log.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
     public string ResolvedLogDirectory => LogDirectory ?? Path.Combine(DataDirectory, "logs");
 
     public TimeZoneInfo ResolveTimeZone() =>

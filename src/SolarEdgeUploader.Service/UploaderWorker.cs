@@ -83,9 +83,8 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
             "SolarEdge → PVOutput uploader {Version} started. Site {Site}. Tier {Tier}: {Credits} credits/month, {Cpm} calls/min; planning to use {Planned}. PVOutput system {System}, {Interval}-minute statuses{Dry}.",
             typeof(UploaderWorker).Assembly.GetName().Version?.ToString(3), app.SiteId, o.Budget.Tier, o.Budget.Limits.MonthlyCredits, o.Budget.Limits.CallsPerMinute,
             app.Planner.PlannedCredits, o.PvOutput.SystemId, o.PvOutput.StatusIntervalMinutes, o.PvOutput.DryRun ? " (DRY RUN)" : "");
+        await SafeUploadAsync(stoppingToken);   // first: data already fetched shouldn't wait for SolarEdge
         await app.Credits.SyncAsync(stoppingToken);
-
-        await SafeUploadAsync(stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -97,14 +96,16 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 logger.LogInformation("Next SolarEdge poll {When} ({Reason})",
                     Local(plan.NextPollUtc), plan.Reason);
 
+            var checkBalanceAt = now + ExhaustedRecheck;
+
             // Wait, waking to retry uploads PVOutput couldn't take, and every few hours to keep the
             // token alive.
             while (app.Time.GetUtcNow() < plan.NextPollUtc && !stoppingToken.IsCancellationRequested)
             {
                 var wait = plan.NextPollUtc - app.Time.GetUtcNow();
-                var cap = plan.BudgetExhausted ? ExhaustedRecheck : TimeSpan.FromHours(6);
-                if (_uploadRetryAt is { } retryAt && retryAt - app.Time.GetUtcNow() is var untilRetry && untilRetry < cap)
-                    cap = untilRetry > TimeSpan.FromSeconds(1) ? untilRetry : TimeSpan.FromSeconds(1);
+                var cap = plan.BudgetExhausted ? checkBalanceAt - app.Time.GetUtcNow() : TimeSpan.FromHours(6);
+                if (_uploadRetryAt is { } retryAt && retryAt - app.Time.GetUtcNow() is var untilRetry && untilRetry < cap) cap = untilRetry;
+                if (cap < TimeSpan.FromSeconds(1)) cap = TimeSpan.FromSeconds(1);
                 await Task.Delay(wait < cap ? wait : cap, app.Time, stoppingToken);
                 if (_uploadRetryAt is not null)
                 {
@@ -114,8 +115,12 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 await SafeKeepAliveAsync(stoppingToken);
                 if (plan.BudgetExhausted)
                 {
-                    // Re-planned even if this read fails: a command run meanwhile may have adopted a newer balance.
-                    await app.Credits.SyncAsync(stoppingToken);
+                    // Re-planned even if the balance isn't read this time, or can't be: a command run meanwhile may have adopted a newer balance.
+                    if (app.Time.GetUtcNow() >= checkBalanceAt)
+                    {
+                        await app.Credits.SyncAsync(stoppingToken);
+                        checkBalanceAt = app.Time.GetUtcNow() + ExhaustedRecheck;
+                    }
                     var checkedAt = app.Time.GetUtcNow();
                     app.Ledger.Roll(app.Days.LocalDate(checkedAt), checkedAt);
                     var fresh = app.Planner.Plan(checkedAt, app.Ledger, app.Engine.LastDataForOutageCheck());
@@ -163,7 +168,9 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 // Failed calls cost no credits; count it as a poll so the retry waits for the normal interval.
                 await SafeRecordPollAsync(stoppingToken);
                 var retry = app.Planner.Plan(app.Time.GetUtcNow(), app.Ledger, app.Engine.LastDataForOutageCheck()).NextPollUtc;
-                logger.LogWarning("SolarEdge poll failed: {Message}. Trying again at {Next}", e.Message, Local(retry));
+                // Not for a network problem, which an update wouldn't fix.
+                var update = e is SolarEdgeApiException { Status: not null } or OAuthErrorException ? app.Updates.Hint : "";
+                logger.LogWarning("SolarEdge poll failed: {Message}. Trying again at {Next}.{Update}", e.Message, Local(retry), update);
             }
 
             await SafeUploadAsync(stoppingToken);
@@ -179,7 +186,7 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
         var current = app.Engine.GetCatchUp(plan.BudgetExhausted ? null : plan.MaxCalls);
         if (current is null && !_catchingUp) return;
 
-        var uploaded = _uploadedTo is null ? "" : $"; uploaded to PVOutput up to {_uploadedTo}";
+        var uploaded = _uploadedTo is null || app.Options.PvOutput.DryRun ? "" : $"; uploaded to PVOutput up to {_uploadedTo}";
         var state = $"{current?.Consumption}|{current?.FetchedUntilUtc}|{(current is null ? _uploadedTo : "")}|{current is null && _uploadRetryAt is null}";
         if (_catchingUp && state == _catchUpLogged) return;
         _catchUpLogged = state;
@@ -194,8 +201,13 @@ public sealed class UploaderWorker(AppServices app, IHostLifetime lifetime, ILog
                 return;
             }
             _catchingUp = false;
-            logger.LogInformation("Caught up: everything up to {Until} has been fetched from SolarEdge and uploaded to PVOutput{Except}. Back to normal polling", until,
-                _rejected > 0 ? $", except {_rejected} status(es) PVOutput rejected (see the warnings above)" : "");
+            if (app.Options.PvOutput.DryRun)
+            {
+                logger.LogInformation("Caught up (DRY RUN): everything up to {Until} has been fetched from SolarEdge{Gaps}. Nothing was sent to PVOutput", until, app.Engine.PendingGapsNote());
+                return;
+            }
+            logger.LogInformation("Caught up: everything up to {Until} has been fetched from SolarEdge and uploaded to PVOutput{Except}{Gaps}. Back to normal polling", until,
+                _rejected > 0 ? $", except {_rejected} status(es) PVOutput rejected (see the warnings above)" : "", app.Engine.PendingGapsNote());
             return;
         }
 

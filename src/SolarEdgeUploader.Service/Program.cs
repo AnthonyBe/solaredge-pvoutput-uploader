@@ -33,7 +33,7 @@ if (command == "validate") { Console.WriteLine($"{configPath} is valid."); retur
 builder.Services.AddWindowsService(o => o.ServiceName = "SolarEdgeUploader");
 builder.Logging.ClearProviders();
 builder.Logging.AddSimpleConsole(o => { o.SingleLine = true; o.TimestampFormat = "yyyy-MM-dd HH:mm:ss "; });
-builder.Logging.AddProvider(new RollingFileLoggerProvider(options.ResolvedLogDirectory, keepDays: 30));
+builder.Logging.AddProvider(new RollingFileLoggerProvider(options.ResolvedLogDirectory, keepDays: 30, command == "run" ? null : command));
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 builder.Logging.AddFilter("System.Net.Http", LogLevel.Warning);
 if (OperatingSystem.IsWindows())
@@ -48,6 +48,7 @@ switch (command)
     case "run":
     {
         builder.Services.AddHostedService<UploaderWorker>();
+        builder.Services.AddHostedService<UpdateCheckWorker>();
         using var host = builder.Build();
         if (host.Services.GetRequiredService<AppServices>().SiteId is null)
         {

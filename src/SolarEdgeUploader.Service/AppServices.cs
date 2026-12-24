@@ -5,6 +5,7 @@ using SolarEdgeUploader.Core.Data;
 using SolarEdgeUploader.Core.Engine;
 using SolarEdgeUploader.Core.SolarEdge;
 using SolarEdgeUploader.Core.Time;
+using SolarEdgeUploader.Core.Updates;
 using SolarEdgeUploader.Core.Upload;
 
 namespace SolarEdgeUploader.Service;
@@ -13,6 +14,7 @@ namespace SolarEdgeUploader.Service;
 public sealed class AppServices : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly HttpClient _github;
 
     public AppServices(UploaderOptions options, ILoggerFactory loggers, TimeProvider time)
     {
@@ -43,6 +45,13 @@ public sealed class AppServices : IDisposable
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"SolarEdgeUploader/{typeof(AppServices).Assembly.GetName().Version?.ToString(3)}");
 
+        // Separate from the client above: it never carries a key. UpdateChecker follows GitHub's own redirects.
+        _github = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(15), AllowAutoRedirect = false });
+        var version = typeof(AppServices).Assembly.GetName().Version!;
+        _github.DefaultRequestHeaders.UserAgent.ParseAdd("SolarEdgeUploader");
+        Updates = new UpdateChecker(_github, new Version(version.Major, version.Minor, version.Build), Path.Combine(data, "update-check.json"),
+            options.CheckForUpdates, zone, time, loggers.CreateLogger("Update"));
+
         ITokenProtector protector = OperatingSystem.IsWindows() ? new DpapiTokenProtector() : new PlainTextTokenProtector();
         Tokens = new TokenStore(Path.Combine(data, "tokens.dat"), protector);
         if (options.SolarEdge.SiteId is { } configuredSite)
@@ -56,9 +65,11 @@ public sealed class AppServices : IDisposable
         }
         Ledger = new CreditLedger(Path.Combine(data, "credits.json"), options.Budget.BillingCycleDay, Days.LocalDate(time.GetUtcNow()), time.GetUtcNow());
 
+        var solarEdgeLog = loggers.CreateLogger("SolarEdge");
         OAuth = new OAuthClient(_http, options.SolarEdge, Tokens, time, loggers.CreateLogger("OAuth"));
         OAuth.Refreshed += () => Ledger.RecordTokenRefresh(options.Budget.CountTokenRefreshes);
-        Limiter = new CallsPerMinuteLimiter(options.Budget.Limits.CallsPerMinute, time);
+        Limiter = new CallsPerMinuteLimiter(options.Budget.Limits.CallsPerMinute, time, onWait: until =>
+            solarEdgeLog.LogInformation("Waiting until {Until:HH:mm:ss} to stay under SolarEdge's limit of {Limit} calls a minute", Days.ToLocal(until), options.Budget.Limits.CallsPerMinute));
         SolarEdge = new SolarEdgeClient(_http, options.SolarEdge, OAuth, Ledger, Limiter, time, loggers.CreateLogger("SolarEdge"), SiteId, zone);
         PvOutput = new PvOutputClient(_http, options.PvOutput);
 
@@ -77,6 +88,7 @@ public sealed class AppServices : IDisposable
         Engine = new UploaderEngine(options, SolarEdge, Buckets, Coverage, new CoveragePlanner(Days, options.Budget, options.PvOutput),
             Slots, Uploader, Sent, Ledger, Days, time, loggers.CreateLogger("Engine"));
         Engine.NextPollAfter = now => Planner.Plan(now, Ledger, Engine.LastDataForOutageCheck()).NextPollUtc;
+        Engine.NewerVersionHint = () => Updates.Hint;
     }
 
     public UploaderOptions Options { get; }
@@ -102,11 +114,13 @@ public sealed class AppServices : IDisposable
     public SlotBuilder Slots { get; }
     public StatusUploader Uploader { get; }
     public UploaderEngine Engine { get; }
+    public UpdateChecker Updates { get; }
 
     public void Dispose()
     {
         OAuth.Dispose();
         Limiter.Dispose();
         _http.Dispose();
+        _github.Dispose();
     }
 }

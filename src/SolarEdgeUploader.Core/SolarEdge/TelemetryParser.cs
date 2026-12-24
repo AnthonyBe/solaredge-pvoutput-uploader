@@ -127,7 +127,7 @@ public static class TelemetryParser
         if (e.ValueKind != JsonValueKind.Object) throw Malformed($"{what} is {e.ValueKind}, not an object");
     }
 
-    private static SolarEdgeApiException Malformed(string why) => new(null, $"Unexpected SolarEdge telemetry response: {why}");
+    private static SolarEdgeApiException Malformed(string why) => new(System.Net.HttpStatusCode.OK, $"Unexpected SolarEdge telemetry response: {why}");
 
     /// <summary>Wh multiplier for an energy unit. Unknown or missing units are treated as Wh (the documented default).</summary>
     private static double EnergyScale(string? unit) => unit?.ToUpperInvariant() switch

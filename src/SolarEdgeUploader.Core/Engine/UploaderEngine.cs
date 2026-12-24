@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using SolarEdgeUploader.Core.Budget;
 using SolarEdgeUploader.Core.Config;
@@ -32,6 +33,9 @@ public sealed class UploaderEngine(
     /// <summary>Given the time of the poll just made, when the next one is; for the outage warning.</summary>
     public Func<DateTimeOffset, DateTimeOffset>? NextPollAfter { get; set; }
 
+    /// <summary>A sentence about a newer version of this program, or empty; a change to SolarEdge's API can look like an outage.</summary>
+    public Func<string>? NewerVersionHint { get; set; }
+
     /// <param name="maxCalls">Credits the planner allows this poll (what's left less the final-poll reserve); also capped by MaxCallsPerPoll.</param>
     public async Task<PollResult> PollAsync(CancellationToken ct, int? maxCalls = null)
     {
@@ -40,7 +44,6 @@ public sealed class UploaderEngine(
         ledger.Roll(days.LocalDate(now), now);
         var calls = 0;
         var bucketCount = 0;
-        StartDueRefetches(now);
         var newBlocks = new List<Bucket>();
         var lastDataBefore = coverage.LastGenerationDataUtc;
         var fetchedGeneration = false;
@@ -49,28 +52,43 @@ public sealed class UploaderEngine(
         // soon as it's fetched, so a later failure never makes an earlier, already-paid-for call be repeated.
         var work = PlanWork(now);
 
+        ExceptionDispatchInfo? failure = null;
+        var generationFailed = false;
+
         // Generation data that's been merged is tracked even if a later request in this poll fails.
         try
         {
             foreach (var (range, meters) in work)
             {
-                if (calls + 1 > callCap || ledger.Used + 1 > ledger.Allocated(options.Budget.Limits.MonthlyCredits))
+                if (calls + 1 > callCap || !CreditLeft())
                 {
                     ledger.RecordPoll(now);
                     return new PollResult(calls, bucketCount, MoreToFetch: true);
                 }
 
-                var fetched = meters
-                    ? TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct))
-                    : TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials);
+                IReadOnlyList<Bucket> fetched;
+                try
+                {
+                    fetched = meters
+                        ? TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct))
+                        : TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials);
+                }
+                catch (Exception e) when (e is SolarEdgeApiException { Status: not null } || (meters && e is (SolarEdgeApiException or HttpRequestException)))
+                {
+                    // Reported once the gaps have had their turn: an old period may be readable when this one isn't. If
+                    // SolarEdge couldn't be reached for generation at all, a gap request would only fail too.
+                    failure = ExceptionDispatchInfo.Capture(e);
+                    generationFailed = !meters;
+                    calls++;
+                    break;
+                }
                 calls++;
 
                 // Drop the window still in progress; it's fetched complete next time.
                 var complete = fetched.Where(b => b.EndUtc <= now).ToList();
                 buckets.Merge(complete);
                 bucketCount += complete.Count;
-                logger.LogInformation("Fetched {What} data from SolarEdge for {From:yyyy-MM-dd HH:mm} to {To:yyyy-MM-dd HH:mm}: {Count} 15-minute values ({Used} credits used this cycle)",
-                    meters ? "consumption" : "generation", days.ToLocal(range.Start), days.ToLocal(range.End < now ? range.End : now), complete.Count, ledger.Used);
+                LogFetched(meters ? "consumption" : "generation", range.End < now ? range : new TimeWindow(range.Start, now), complete.Count);
                 if (!meters)
                 {
                     fetchedGeneration = true;
@@ -87,13 +105,20 @@ public sealed class UploaderEngine(
             TrackData(now, lastDataBefore, newBlocks, fetchedGeneration);
         }
 
-        if (coverage.GenerationCoveredUntilUtc is null)
+        // A failed request leaves its cursor alone, even on the first run, so nothing is skipped.
+        if (!generationFailed && coverage.GenerationCoveredUntilUtc is null)
             coverage.GenerationCoveredUntilUtc = CoveragePlanner.CoveredAfterFetch(now);
-        if (options.SolarEdge.UploadConsumption && coverage.ConsumptionCoveredUntilUtc is null)
+        if (options.SolarEdge.UploadConsumption && failure is null && coverage.ConsumptionCoveredUntilUtc is null)
             coverage.ConsumptionCoveredUntilUtc = CoveragePlanner.CoveredAfterFetch(now);
 
+        // At the lowest MaxCallsPerPoll the normal requests use every call, so a gap would never be filled. It gets one
+        // extra then, if the credits allow it.
+        var callsLeft = callCap - calls;
+        if (callsLeft == 0 && calls <= (options.SolarEdge.UploadConsumption ? 2 : 1) && calls < (maxCalls ?? int.MaxValue)) callsLeft = 1;
+        var refetched = await RefetchGapsAsync(now, callsLeft, ct);
+        failure?.Throw();
         ledger.RecordPoll(now);
-        return new PollResult(calls, bucketCount, MoreToFetch: false);
+        return new PollResult(calls + refetched.Calls, bucketCount + refetched.Buckets, refetched.More);
     }
 
     /// <summary>The requests to make now: generation first (daylight only), then consumption (whole days).</summary>
@@ -162,7 +187,7 @@ public sealed class UploaderEngine(
         foreach (var gap in gaps)
             logger.LogInformation(
                 "SolarEdge data is back: new data from {Back:yyyy-MM-dd HH:mm}, after none since {Since:yyyy-MM-dd HH:mm}. "
-                + "That period will be fetched again at the first poll after {First:yyyy-MM-dd HH:mm}, and once more a day after that (about {Second:yyyy-MM-dd HH:mm}), "
+                + "That period will be fetched again at the first poll after {First:yyyy-MM-dd HH:mm}, and if data is still missing, once more a day after that (about {Second:yyyy-MM-dd HH:mm}), "
                 + "in case the inverter stored readings and sends them late",
                 days.ToLocal(gap.ToUtc), days.ToLocal(gap.FromUtc), days.ToLocal(gap.NextAttemptUtc), days.ToLocal(gap.NextAttemptUtc + DataOutage.SecondRefetchDelay));
     }
@@ -173,45 +198,159 @@ public sealed class UploaderEngine(
         var today = days.LocalDate(now);
         if (!DataOutage.IsOutage(days, options.Budget, lastData, now) || coverage.OutageWarnedOn == today) return;
 
-        coverage.OutageWarnedOn = today;
         var next = "";
-        if (NextPollAfter is not null)
+        try
         {
-            ledger.RecordPoll(now);   // the next poll is planned from this one
-            next = string.Create(System.Globalization.CultureInfo.InvariantCulture, $" (next at {days.ToLocal(NextPollAfter(now)):yyyy-MM-dd HH:mm})");
+            if (NextPollAfter is not null)
+            {
+                ledger.RecordPoll(now);   // the next poll is planned from this one
+                next = $" (next at {Local(NextPollAfter(now))})";
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The time is a nicety; the warning isn't.
         }
         logger.LogWarning(
             "SolarEdge has had no data since {Since:yyyy-MM-dd HH:mm}: check in the SolarEdge app for any errors (e.g. \"Site not communicating\"), "
             + "check your inverter and its connection to SolarEdge, and check your internet connection. "
-            + "Until data comes back, SolarEdge is checked every {Minutes} minutes{Next} to save credits; any readings the inverter stored are fetched once it's back",
-            days.ToLocal(lastData), options.Budget.OutagePollMinutes, next);
+            + "Until data comes back, SolarEdge is checked every {Minutes} minutes{Next} to save credits; any readings the inverter stored are fetched once it's back.{Update}",
+            days.ToLocal(lastData), options.Budget.OutagePollMinutes, next, NewerVersionHint?.Invoke() ?? "");
+        coverage.OutageWarnedOn = today;
     }
 
     /// <summary>
-    /// Gaps due to be fetched again: move the cursor back to the start of each, so this poll (and the next, if the
-    /// per-poll cap is reached) fetches it again. Gaps PVOutput no longer accepts are dropped.
+    /// Fetches the gaps that are due again: just the gap, after everything else this poll, with the requests left. If the
+    /// cap is reached it carries on at the next poll. A gap that's been filled isn't tried again.
     /// </summary>
-    private void StartDueRefetches(DateTimeOffset now)
+    /// <returns>Requests made, blocks fetched, and whether some of a due gap is still to be fetched.</returns>
+    private async Task<(int Calls, int Buckets, bool More)> RefetchGapsAsync(DateTimeOffset now, int callsLeft, CancellationToken ct)
     {
-        var gaps = coverage.Gaps;
-        if (gaps.Count == 0) return;
-
+        int calls = 0, bucketCount = 0;
         var oldestUseful = days.LocalMidnight(days.LocalDate(now).AddDays(-(options.PvOutput.MaxHistoryDays - 1)));
-        var keep = new List<DataGap>();
-        foreach (var gap in gaps)
+        foreach (var due in coverage.Gaps.ToList())
         {
-            if (gap.ToUtc <= oldestUseful) continue;
-            if (gap.NextAttemptUtc > now) { keep.Add(gap); continue; }
+            if (due.ToUtc <= oldestUseful) { ReplaceGap(due, null); continue; }   // PVOutput no longer accepts it
+            if (due.NextAttemptUtc > now) continue;
 
-            if (coverage.GenerationCoveredUntilUtc is not { } cursor || gap.FromUtc < cursor)
-                coverage.GenerationCoveredUntilUtc = gap.FromUtc;
-            logger.LogInformation("Fetching {From:yyyy-MM-dd HH:mm} to {To:yyyy-MM-dd HH:mm} from SolarEdge again, in case the inverter has sent the readings it missed",
-                days.ToLocal(gap.FromUtc), days.ToLocal(gap.ToUtc));
-            if (gap.AttemptsLeft > 1)
-                keep.Add(gap with { NextAttemptUtc = now + DataOutage.SecondRefetchDelay, AttemptsLeft = gap.AttemptsLeft - 1 });
+            var gap = due;
+            var usefulFrom = gap.FromUtc < oldestUseful ? oldestUseful : gap.FromUtc;
+            var from = gap.FetchedUntilUtc is { } done && done > usefulFrom ? done : usefulFrom;
+            var period = $"{Local(gap.FromUtc)} to {Local(gap.ToUtc)}";
+            if (Filled())   // by the normal requests, which re-read a little, so there's no need to spend a credit
+            {
+                Close();
+                continue;
+            }
+
+            Exception? failure = null;
+            foreach (var range in coveragePlanner.PlanGap(from, gap.ToUtc))
+            {
+                if (calls + 1 > callsLeft || !CreditLeft()) return (calls, bucketCount, true);
+                if (gap.FetchedUntilUtc is null)
+                    logger.LogInformation("Fetching {From:yyyy-MM-dd HH:mm} to {To:yyyy-MM-dd HH:mm} from SolarEdge again, in case the inverter has sent the readings it missed",
+                        days.ToLocal(gap.FromUtc), days.ToLocal(gap.ToUtc));
+
+                IReadOnlyList<Bucket> fetched;
+                calls++;
+                try
+                {
+                    fetched = [.. TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials)
+                        .Where(b => b.EndUtc <= now)];   // as for any other request: never a block still in progress
+                }
+                catch (Exception e) when (e is SolarEdgeApiException or HttpRequestException)
+                {
+                    failure = e;
+                    break;
+                }
+                buckets.Merge(fetched);
+                bucketCount += fetched.Count;
+                LogFetched("generation", range, fetched.Count);
+                gap = ReplaceGap(gap, gap with { FetchedUntilUtc = range.End })!;
+            }
+
+            // Not for a network problem, which an update wouldn't fix.
+            var update = failure is SolarEdgeApiException { Status: not null } ? NewerVersionHint?.Invoke() ?? "" : "";
+            if (failure is not null and not SolarEdgeApiException { Status: System.Net.HttpStatusCode.OK })
+            {
+                // Refused or unreachable, which costs nothing: this isn't counted as a try, but it's never repeated at every poll.
+                var later = now + DataOutage.FirstRefetchDelay;
+                ReplaceGap(gap, gap with { NextAttemptUtc = later });
+                logger.LogWarning("Couldn't fetch the missing period {Period} again: {Message}. Trying again at the first poll after {Next}.{Update}", period, failure.Message, Local(later), update);
+                continue;
+            }
+
+            // An answer that can't be read did cost a credit, so it counts as a try like any other.
+            if (failure is not null) logger.LogWarning("Couldn't read SolarEdge's data for the missing period {Period}: {Message}.{Update}", period, failure.Message, update);
+            if (failure is null && Filled())
+            {
+                Close();
+            }
+            else if (gap.AttemptsLeft > 1)
+            {
+                var next = now + DataOutage.SecondRefetchDelay;
+                ReplaceGap(gap, gap with { NextAttemptUtc = next, AttemptsLeft = gap.AttemptsLeft - 1, FetchedUntilUtc = null });
+                logger.LogInformation("SolarEdge still has data missing for {Period}. Trying once more at the first poll after {Next}", period, Local(next));
+            }
+            else
+            {
+                ReplaceGap(gap, null);
+                logger.LogInformation("SolarEdge still has data missing for {Period}, so it won't be tried again. If the inverter was off then, there's nothing to fill in", period);
+            }
+
+            bool Filled() => LongestMissing(usefulFrom, gap.ToUtc) < DataOutage.MinGapToRefetch;
+
+            void Close()
+            {
+                ReplaceGap(gap, null);
+                logger.LogInformation("Gap filled: SolarEdge now has the data for {Period}", period);
+            }
         }
-        coverage.Gaps = keep;
+        return (calls, bucketCount, false);
     }
+
+    /// <summary>
+    /// Which periods are still missing and when they're tried again, to add to a message that says everything else is
+    /// done; empty if there are none.
+    /// </summary>
+    public string PendingGapsNote()
+    {
+        var now = time.GetUtcNow();
+        var gaps = coverage.Gaps.Select(g =>
+            $"{Local(g.FromUtc)} to {Local(g.ToUtc)} (tried again at {(g.NextAttemptUtc > now ? $"the first poll after {Local(g.NextAttemptUtc)}" : "the next poll")})").ToList();
+        return gaps.Count == 0 ? "" : $". SolarEdge had no data for {string.Join(", ", gaps)}";
+    }
+
+    /// <summary>The longest daylight stretch in a period that still has no generation data.</summary>
+    private TimeSpan LongestMissing(DateTimeOffset fromUtc, DateTimeOffset toUtc)
+    {
+        var longest = TimeSpan.Zero;
+        var previous = fromUtc;
+        var stored = new List<Bucket>();
+        for (var d = days.LocalDate(fromUtc); d <= days.LocalDate(toUtc); d = d.AddDays(1))
+            stored.AddRange(buckets.Load(d).Where(b => b.StartUtc >= fromUtc && b.StartUtc < toUtc && (b.EnergyWh ?? b.PowerW) is not null));
+        foreach (var next in stored.Select(b => (b.StartUtc, b.EndUtc)).Append((toUtc, toUtc)))
+        {
+            var missing = days.SunUpTimeBetween(previous, next.Item1);
+            if (missing > longest) longest = missing;
+            previous = next.Item2;
+        }
+        return longest;
+    }
+
+    private DataGap? ReplaceGap(DataGap old, DataGap? replacement)
+    {
+        coverage.Gaps = [.. coverage.Gaps.SelectMany(g => g == old ? replacement is null ? [] : new[] { replacement } : [g])];
+        return replacement;
+    }
+
+    private bool CreditLeft() => ledger.Used + 1 <= ledger.Allocated(options.Budget.Limits.MonthlyCredits);
+
+    private void LogFetched(string what, TimeWindow range, int count) =>
+        logger.LogInformation("Fetched {What} data from SolarEdge for {From} to {To}: {Count} 15-minute values ({Used} credits used this cycle)",
+            what, Local(range.Start), Local(range.End), count, ledger.Used);
+
+    private string Local(DateTimeOffset utc) => days.ToLocal(utc).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Uploads any statuses (within PVOutput's history limit) that haven't been sent in their current form.</summary>
     public async Task<UploadSummary> UploadPendingAsync(CancellationToken ct)
@@ -227,8 +366,8 @@ public sealed class UploaderEngine(
 
         var summary = await uploader.UploadAsync(statuses, ct);
         if (summary.Sent > 0 || summary.Rejected > 0)
-            logger.LogInformation("Uploaded {Sent} statuses to PVOutput{Range} ({Rejected} rejected, {Pending} pending)",
-                summary.Sent, summary.FirstSent is { } first ? $", {first} to {summary.LastSent}" : "", summary.Rejected, summary.Pending);
+            logger.LogInformation("{Uploaded} {Sent} statuses to PVOutput{Range} ({Rejected} rejected, {Pending} pending)",
+                options.PvOutput.DryRun ? "DRY RUN: would have uploaded" : "Uploaded", summary.Sent, summary.FirstSent is { } first ? $", {first} to {summary.LastSent}" : "", summary.Rejected, summary.Pending);
 
         if (summary.RetryAtUtc is { } retry)
             logger.Log(summary.DoneByUtc is null ? LogLevel.Warning : LogLevel.Information,

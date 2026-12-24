@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.7 — 2026-12-24
+
+### New version check
+- Once a day the service asks GitHub whether there's a newer version and says so in the log, with a warning in the Windows
+  Event Log the first time. `status` has a **Version** line, and messages about SolarEdge problems mention the new version
+  too. It never installs anything, and sends nothing about you. Turn it off with `"CheckForUpdates": false`.
+- README: how to get an email from GitHub when there's a new version (Part 14).
+
+### Filling gaps
+- Fetching a gap again now requests only the gap. 0.1.6 also re-read everything after it, which cost extra credits and
+  logged a second *"Catching up"*. A gap that's been filled isn't tried a second time, and the log says how it went.
+
+### Logging
+- Lines from commands such as `status` are marked, so they aren't taken for the service's.
+- The log says when it's waiting for SolarEdge's calls-per-minute limit, and until when.
+- In a dry run, *"Uploaded"* and *"Caught up"* no longer suggest anything was sent to PVOutput.
+- The finish time given when uploads pause is right for a backlog that takes several hours.
+
+### Fixed
+- The daily outage warning is logged even if the credit count can't be saved at that moment.
+- At start-up, data already fetched is uploaded before anything is asked of SolarEdge.
+- While out of credits, the balance is checked hourly even if uploads are being retried more often.
+
 ## 0.1.6 — 2026-12-23
 
 ### Credits from SolarEdge, not an estimate (API 2.3.0)
