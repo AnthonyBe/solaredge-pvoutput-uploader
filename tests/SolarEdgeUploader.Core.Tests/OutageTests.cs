@@ -856,4 +856,45 @@ public class OutageTests
 
         Assert.DoesNotContain(rig.Buckets.Load(new DateOnly(2026, 12, 23)), b => b.EndUtc > now);
     }
+
+    [Fact]
+    public async Task An_unreadable_answer_for_today_doesnt_stop_an_old_gap_being_filled()
+    {
+        using var dir = new TempDir();
+        var now = Local(2026, 12, 23, 14, 15);
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.SolarEdge.AddDaylight(rig.Days, Local(2026, 12, 14, 0, 0), Local(2026, 12, 16, 0, 0));
+        rig.SolarEdge.Answer = w => IsOld(w) ? null : "[]";
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => rig.PollAt(now));   // still reported
+
+        Assert.Empty(rig.Coverage.Gaps);
+        Assert.Equal(Local(2026, 12, 23, 14, 0), rig.Coverage.GenerationCoveredUntilUtc);   // today is asked for again
+    }
+
+    [Fact]
+    public async Task If_SolarEdge_cant_be_reached_the_gap_isnt_tried_either()
+    {
+        using var dir = new TempDir();
+        var rig = UpToDateWithAnOldGap(dir);
+        rig.SolarEdge.Answer = _ => throw new SolarEdgeApiException(null, "no network");
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => rig.PollAt(rig.Time.GetUtcNow()));
+
+        Assert.Single(rig.SolarEdge.InverterCalls);
+        Assert.Equal(rig.Time.GetUtcNow(), Assert.Single(rig.Coverage.Gaps).NextAttemptUtc);   // still due at the next poll
+    }
+
+    [Fact]
+    public async Task A_failed_first_request_doesnt_mark_anything_as_fetched()
+    {
+        using var dir = new TempDir();
+        var rig = Make(dir, Local(2026, 12, 23, 14, 15), consumption: true);
+        rig.SolarEdge.Answer = _ => "[]";
+
+        await Assert.ThrowsAsync<SolarEdgeApiException>(() => rig.PollAt(rig.Time.GetUtcNow()));
+
+        Assert.Null(rig.Coverage.GenerationCoveredUntilUtc);
+        Assert.Null(rig.Coverage.ConsumptionCoveredUntilUtc);
+    }
 }

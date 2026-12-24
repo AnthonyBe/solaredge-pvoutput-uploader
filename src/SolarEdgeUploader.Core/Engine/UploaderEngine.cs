@@ -52,8 +52,8 @@ public sealed class UploaderEngine(
         // soon as it's fetched, so a later failure never makes an earlier, already-paid-for call be repeated.
         var work = PlanWork(now);
 
-        ExceptionDispatchInfo? meterFailure = null;
-        IReadOnlyList<Bucket> consumption = [];
+        ExceptionDispatchInfo? failure = null;
+        var generationFailed = false;
 
         // Generation data that's been merged is tracked even if a later request in this poll fails.
         try
@@ -66,23 +66,22 @@ public sealed class UploaderEngine(
                     return new PollResult(calls, bucketCount, MoreToFetch: true);
                 }
 
-                if (meters)
+                IReadOnlyList<Bucket> fetched;
+                try
                 {
-                    try
-                    {
-                        consumption = TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct));
-                    }
-                    catch (Exception e) when (e is SolarEdgeApiException or HttpRequestException)   // the second: renewing the token failed
-                    {
-                        // Reported once the gaps have had their turn: missing generation mustn't wait for the meter to work.
-                        meterFailure = ExceptionDispatchInfo.Capture(e);
-                        calls++;
-                        break;
-                    }
+                    fetched = meters
+                        ? TelemetryParser.ParseMeters(await solarEdge.GetMeterTelemetryAsync(range, ct))
+                        : TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials);
                 }
-                var fetched = meters
-                    ? consumption
-                    : TelemetryParser.ParseInverters(await solarEdge.GetInverterTelemetryAsync(range, options.SolarEdge.InverterSerials, ct), options.SolarEdge.InverterSerials);
+                catch (Exception e) when (e is SolarEdgeApiException { Status: not null } || (meters && e is (SolarEdgeApiException or HttpRequestException)))
+                {
+                    // Reported once the gaps have had their turn: an old period may be readable when this one isn't. If
+                    // SolarEdge couldn't be reached for generation at all, a gap request would only fail too.
+                    failure = ExceptionDispatchInfo.Capture(e);
+                    generationFailed = !meters;
+                    calls++;
+                    break;
+                }
                 calls++;
 
                 // Drop the window still in progress; it's fetched complete next time.
@@ -106,9 +105,10 @@ public sealed class UploaderEngine(
             TrackData(now, lastDataBefore, newBlocks, fetchedGeneration);
         }
 
-        if (coverage.GenerationCoveredUntilUtc is null)
+        // A failed request leaves its cursor alone, even on the first run, so nothing is skipped.
+        if (!generationFailed && coverage.GenerationCoveredUntilUtc is null)
             coverage.GenerationCoveredUntilUtc = CoveragePlanner.CoveredAfterFetch(now);
-        if (options.SolarEdge.UploadConsumption && meterFailure is null && coverage.ConsumptionCoveredUntilUtc is null)
+        if (options.SolarEdge.UploadConsumption && failure is null && coverage.ConsumptionCoveredUntilUtc is null)
             coverage.ConsumptionCoveredUntilUtc = CoveragePlanner.CoveredAfterFetch(now);
 
         // At the lowest MaxCallsPerPoll the normal requests use every call, so a gap would never be filled. It gets one
@@ -116,7 +116,7 @@ public sealed class UploaderEngine(
         var callsLeft = callCap - calls;
         if (callsLeft == 0 && calls <= (options.SolarEdge.UploadConsumption ? 2 : 1) && calls < (maxCalls ?? int.MaxValue)) callsLeft = 1;
         var refetched = await RefetchGapsAsync(now, callsLeft, ct);
-        meterFailure?.Throw();
+        failure?.Throw();
         ledger.RecordPoll(now);
         return new PollResult(calls + refetched.Calls, bucketCount + refetched.Buckets, refetched.More);
     }

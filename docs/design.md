@@ -112,7 +112,7 @@ empty `{"inverters":{}}` answers for three days without logging anything unusual
   gap. If it's at least an hour (shorter gaps are normal at dawn, and the overlap covers the rest), it's saved in
   `coverage.json` with two attempts: one hour later (to give an inverter that lost its connection time to upload what
   it stored), and 24 hours after that if data is still missing. An attempt requests only the gap (`PlanGap`), after the
-  poll's normal requests (even if a meter request failed) and within the same caps, unless those have already filled it; `FetchedUntilUtc` lets it carry on at the next poll. A refused or
+  poll's normal requests (even if SolarEdge refused one) and within the same caps, unless those have already filled it; `FetchedUntilUtc` lets it carry on at the next poll. A refused or
   failed request puts the attempt off for an hour; an unreadable answer has cost a credit, so it counts as an attempt.
   At the lowest `MaxCallsPerPoll` a due gap gets one request on top, or it would never be fetched. It's filled once no
   daylight stretch of an hour or more is still missing. Until 0.1.7 an attempt moved the main cursor back instead, which

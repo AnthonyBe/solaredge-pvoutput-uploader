@@ -220,6 +220,7 @@ public class UpdateCheckerTests
     [InlineData("https://api.github.com/repositories/1/releases/latest", 2)]
     [InlineData("https://example.invalid/latest", 1)]
     [InlineData("http://api.github.com/latest", 1)]
+    [InlineData("https://api.github.com:8443/latest", 1)]
     public async Task Only_GitHubs_own_redirects_are_followed(string location, int requests)
     {
         using var dir = new TempDir();

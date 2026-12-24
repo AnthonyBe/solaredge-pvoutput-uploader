@@ -145,7 +145,7 @@ public sealed class UpdateChecker(HttpClient http, Version current, string state
             var resp = await http.SendAsync(request, ct);
             if ((int)resp.StatusCode is not (301 or 302 or 307 or 308) || resp.Headers.Location is not { } location || redirects == 3) return resp;
             var target = new Uri(uri, location);
-            if (target.Scheme != Uri.UriSchemeHttps || target.Host != uri.Host) return resp;
+            if (target.Scheme != Uri.UriSchemeHttps || target.Authority != uri.Authority) return resp;
             resp.Dispose();
             uri = target;
         }
