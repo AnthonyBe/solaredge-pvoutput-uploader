@@ -17,11 +17,14 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings {
 builder.Configuration.Sources.Clear();
 builder.Configuration
     .AddJsonFile(configPath, optional: false, reloadOnChange: false)
-    // e.g. SOLAREDGE_UPLOADER_SolarEdge__ClientSecret / SOLAREDGE_UPLOADER_PvOutput__ApiKey keep secrets out of the file
+    // e.g. SOLAREDGE_UPLOADER_PvOutput__DryRun. Not for secrets: other accounts can read a machine-wide variable.
     .AddEnvironmentVariables("SOLAREDGE_UPLOADER_");
 
 var options = builder.Configuration.Get<UploaderOptions>() ?? new UploaderOptions();
 var errors = options.Validate().ToList();
+// Before anything uses the data folder, because using it locks everyone else out of what's in it.
+if (errors.Count == 0 && DataFolder.ContentsProblem(options.DataDirectory, Path.GetFullPath(configPath), options.ResolvedLogDirectory) is { } folderProblem)
+    errors.Add(folderProblem);
 if (errors.Count > 0)
 {
     Console.Error.WriteLine($"Configuration errors in {configPath}:");

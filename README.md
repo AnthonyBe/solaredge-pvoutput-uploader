@@ -166,7 +166,8 @@ A Windows *service* starts automatically when the PC starts, even before anyone 
 background.
 
 The program stores your SolarEdge access (encrypted) and your PVOutput API key on the PC. So during setup, the config
-file and the data folder are locked down so that only administrators and Windows itself can read them.
+file and the data folder are locked down so that only administrators and Windows itself can read them. The service has
+full rights on the PC, so the program folder is locked too: anyone can read it, but only administrators can change it.
 
 ### If you pay for a higher SolarEdge plan
 
@@ -360,6 +361,16 @@ You should now also have: **latitude**, **longitude** and **time zone name**.
    `SolarEdgeUploader-vX.Y.Z-win-x64.zip` (`X.Y.Z` is the version number, for example `v0.1.4`).
 3. Your browser saves it to your **Downloads** folder. Don't open or unzip it yet: the next part does that.
 
+> **Optional: check that the download is genuine.** From 0.1.8, GitHub signs a record that each zip was built from this
+> project's code. If you have the [GitHub CLI](https://cli.github.com), this checks it (use your version number):
+>
+> ```powershell
+> gh attestation verify "$HOME\Downloads\SolarEdgeUploader-vX.Y.Z-win-x64.zip" --repo AnthonyBe/solaredge-pvoutput-uploader
+> ```
+>
+> `SHA256SUMS.txt`, also under **Assets**, only shows whether the download is complete: compare it with
+> `Get-FileHash` on the zip.
+
 ### Part 5: Open PowerShell as administrator and unzip the program
 
 All the remaining steps are done in **PowerShell**, a command window built into Windows. It has to be opened
@@ -442,6 +453,18 @@ All the remaining steps are done in **PowerShell**, a command window built into 
 
     The list should include `SolarEdgeUploader.exe`, `uploader.sample.json`, `install-service.ps1` and
     `uninstall-service.ps1`.
+
+#### Using a different folder
+
+The program doesn't have to be in `C:\Program Files`. If you keep your programs somewhere else, for example
+`D:\Application`, use a folder such as `D:\Application\SolarEdgeUploader` wherever this guide says
+`C:\Program Files\SolarEdgeUploader`. Two things to know:
+
+- **Give it a folder of its own**, on a drive in this PC. The setup script (Part 11) locks that folder so that only
+  administrators can change it, because the service runs with full rights on the PC. It doesn't change the folder above it
+  or your other programs, and it stops if it finds other things in the program's folder.
+- The script may warn that other accounts could rename the folder **above** it. That's normal for a folder you made
+  yourself, and only matters if you share the PC or are worried about malware. `C:\Program Files` doesn't have that gap.
 
 ### Part 6: Create your settings file (`uploader.json`)
 
@@ -694,6 +717,7 @@ daylight.
 
 3. The script:
    - checks your settings,
+   - locks the program folder so only administrators can change it,
    - locks `uploader.json` and the data folder (`C:\ProgramData\SolarEdgeUploader`) so only administrators and
      Windows can read them,
    - checks that Part 8 (`authorize`) was done,
@@ -953,6 +977,9 @@ Get-Service SolarEdgeUploader
 | Notepad says *Access is denied* or *You don't have permission* when saving | Notepad wasn't opened from an **administrator** PowerShell. Close it and run `notepad .\uploader.json` from the administrator window. |
 | `validate` shows *Configuration errors* | Each line explains the problem. A *JSON* error means a missing or extra quote, comma or brace: compare carefully with the sample in Part 6. |
 | `validate`: *"PvOutput.StatusIntervalMinutes must be 5 or 15"* | Set your PVOutput Status Interval to 5 (Part 1, step 7), and `StatusIntervalMinutes` to the same value. |
+| *"DataDirectory can't be …"* or *"DataDirectory … already holds other files or folders"* | The data folder gets locked, so it has to be a folder of its own. Use `C:\\ProgramData\\SolarEdgeUploader`, or a new, empty folder. |
+| `install-service.ps1`: *"… also holds things that aren't part of this program"* | The setup script locks the program folder, so it has to be the program's own. Move the program into its own folder (see [Using a different folder](#using-a-different-folder)), or move the other things out. |
+| `install-service.ps1`: *"Other accounts on this PC may be able to rename …"* | Only a warning. See [Using a different folder](#using-a-different-folder). |
 | `authorize`: *"Couldn't restrict … to Administrators and SYSTEM"* | PowerShell isn't running as administrator. Close it and reopen it **as administrator** (Part 5). |
 | `authorize`: the browser shows *"This site can't be reached"* or an error at `localhost:8765` after approving | Common and expected (see the note in Part 8). Follow [If step 6 didn't happen](#if-step-6-didnt-happen). |
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
@@ -1034,7 +1061,7 @@ step 2; add `--config <file>` if you installed the service with `-ConfigPath`), 
 before attaching it anyway.
 
 **Never post** your `uploader.json`, `tokens.dat`, Client Secret, PVOutput API key or an authorisation `code`, in an
-issue or anywhere else. If you post one by mistake, treat it as exposed, even if you remove it quickly:
+issue or anywhere else. (To report a security problem in the program itself, see [SECURITY.md](SECURITY.md).) If you post one by mistake, treat it as exposed, even if you remove it quickly:
 
 1. **Replace it.** Generate a new Client Secret in the SolarEdge developer console, or a new API key in PVOutput's
    settings. Put the new value in `uploader.json` (Part 6). If you set it with a `SOLAREDGE_UPLOADER_…` environment
@@ -1055,9 +1082,12 @@ issue or anywhere else. If you post one by mistake, treat it as exposed, even if
 
 `uploader.json` is read from beside the exe, from `--config <file>`, or from the file named in the
 `SOLAREDGE_UPLOADER_CONFIG` environment variable. Any setting can also be overridden with an environment variable
-named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for example `SOLAREDGE_UPLOADER_SolarEdge__ClientSecret`. Restart the
+named `SOLAREDGE_UPLOADER_<Section>__<Key>`, for example `SOLAREDGE_UPLOADER_PvOutput__DryRun`. Restart the
 service after editing (`Restart-Service SolarEdgeUploader`), except for `DataDirectory` (see
 [Moving the data folder](#moving-the-data-folder)).
+
+Keep `ClientSecret` and `ApiKey` in `uploader.json`, which is locked, not in an environment variable: every account on the
+PC can read a machine-wide variable.
 
 The table is grouped the same way as `uploader.json`. A setting written `Section.Key` goes inside that section's
 `{ … }` block, as `"Key": value`. For example, `Budget.NoDataWarningHours` is `"NoDataWarningHours": 3` inside
@@ -1097,7 +1127,7 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | `Location.DaylightPaddingMinutes` | `30` | Data is fetched from this long before sunrise to this long after sunset (0–180). |
 | **Top level (not inside any section)** | | |
 | `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
-| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path. |
+| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path to a folder of its own, because it gets locked to Administrators and SYSTEM with everything in it. A whole drive, a Windows folder, a user's whole folder, or a folder that already holds other files is refused. |
 | `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
 | `CheckForUpdates` | `true` | Ask GitHub once a day whether there's a newer version, and say so in the log. See [It tells you when there's a new version](#it-tells-you-when-theres-a-new-version). |
 
@@ -1172,7 +1202,10 @@ an existing approval with one for a different site.
 ### Install script details
 
 `install-service.ps1` uses the same config and data paths as the program (including the
-`SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It replaces the permissions on the
+`SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It sets the program folder and the files
+directly in it so that Administrators and SYSTEM can change them and everyone else can only read them (settings files
+other than the sample can't be read either). It stops first if that folder is a whole drive or holds anything that isn't
+part of the program. It replaces the permissions on the
 config file and the data folder (and everything in it) with Administrators and SYSTEM only, refuses to install before
 `authorize` has been run, installs a delayed-auto-start service with restart-on-failure, and stops if any step fails.
 Pass `-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config`
@@ -1232,8 +1265,8 @@ dotnet test
 dotnet publish src/SolarEdgeUploader.Service -c Release -r win-x64 -o publish
 ```
 
-GitHub Actions builds and tests every push and pull request. Pushing a `v*` tag attaches the zipped exe to a GitHub
-release.
+GitHub Actions builds and tests every push and pull request. Pushing a `v*` tag attaches the zipped exe and its checksum
+to a GitHub release, with a signed record (attestation) of how it was built.
 
 ### Releasing
 

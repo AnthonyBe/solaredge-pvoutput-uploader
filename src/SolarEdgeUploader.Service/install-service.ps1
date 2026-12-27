@@ -10,11 +10,16 @@
   SYSTEM only: any other access entries are removed and inheritance is turned off. The paths used are the ones the
   app itself will use, including SOLAREDGE_UPLOADER_CONFIG and SOLAREDGE_UPLOADER_DataDirectory overrides, and the
   service is always installed with that config (--config) and that data folder (service environment).
+
+  The program can be in any folder on an NTFS drive, as long as it's a folder of its own. That folder is locked so that
+  only Administrators and SYSTEM can change it, because the service runs with full rights: whoever can replace the exe
+  gets those rights. Everyone can still open and read it. No other folder is changed.
 .EXAMPLE
   .\install-service.ps1
 .EXAMPLE
   .\install-service.ps1 -ConfigPath D:\Config\uploader.json
 #>
+[CmdletBinding()]
 param(
     [string]$ServiceName = 'SolarEdgeUploader',
     [string]$ConfigPath
@@ -23,6 +28,8 @@ $ErrorActionPreference = 'Stop'
 
 $AdministratorsSid = 'S-1-5-32-544'   # BUILTIN\Administrators (SIDs work on every Windows language)
 $SystemSid = 'S-1-5-18'               # NT AUTHORITY\SYSTEM
+$UsersSid = 'S-1-5-32-545'            # BUILTIN\Users
+$TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 
 function Invoke-Native([string]$What, [scriptblock]$Command) {
     & $Command | Out-Null
@@ -30,7 +37,8 @@ function Invoke-Native([string]$What, [scriptblock]$Command) {
 }
 
 # Replace the whole DACL with Administrators + SYSTEM (full control), no inheritance, owner Administrators.
-function Protect-Path([string]$Path, [bool]$IsDirectory) {
+# -UsersCanRead lets everyone else open and run what's there, but not change it.
+function Protect-Path([string]$Path, [bool]$IsDirectory, [switch]$UsersCanRead) {
     $acl = Get-Acl -LiteralPath $Path
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
@@ -39,8 +47,54 @@ function Protect-Path([string]$Path, [bool]$IsDirectory) {
         $id = New-Object System.Security.Principal.SecurityIdentifier $sid
         $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $id, 'FullControl', $inherit, 'None', 'Allow'))
     }
+    if ($UsersCanRead) {
+        $id = New-Object System.Security.Principal.SecurityIdentifier $UsersSid
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $id, 'ReadAndExecute', $inherit, 'None', 'Allow'))
+    }
     $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier $AdministratorsSid))
     Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# True if $Path is $Folder or somewhere inside it.
+function Test-SameOrInside([string]$Path, [string]$Folder) {
+    $p = [System.IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
+    $f = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
+    $p.StartsWith($f, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+# What's in the program folder that isn't part of this program. Files the README has people make are fine (backup copies
+# of the exe, other uploader*.json files), and so are the config, data and log folder. Links never are: a link could lead
+# the permission changes somewhere else.
+function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
+    Get-ChildItem -LiteralPath $Folder -Force | Where-Object {
+        $item = $_
+        $isLink = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+        $isOwn = @($Own | Where-Object { Test-SameOrInside $_ $item.FullName }).Count -gt 0
+        $isKnownFile = -not $item.PSIsContainer -and
+            $item.Name -match '^(SolarEdgeUploader.*|uploader.*\.json|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
+        $isLink -or -not ($isOwn -or $isKnownFile)
+    }
+}
+
+# Folders above $Folder that other accounts may be able to rename, and so swap for one of their own.
+function Get-OpenParent([string]$Folder) {
+    $rights = [System.Security.AccessControl.FileSystemRights]
+    $deleteChild = [int]$rights::DeleteSubdirectoriesAndFiles
+    $takeOver = [int]$rights::ChangePermissions -bor [int]$rights::TakeOwnership -bor 0x10000000   # GENERIC_ALL
+    $trusted = $AdministratorsSid, $SystemSid, $TrustedInstallerSid
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    for ($parent = [System.IO.Directory]::GetParent($Folder); $parent; $parent = $parent.Parent) {
+        $acl = Get-Acl -LiteralPath $parent.FullName
+        # A drive itself can't be renamed, so there only the right to delete what's in it matters.
+        $mask = $deleteChild -bor $takeOver
+        if ($parent.Parent) { $mask = $mask -bor [int]$rights::Delete }
+        $open = @($acl.GetAccessRules($true, $true, $sidType) | Where-Object {
+            $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted -and
+            -not ($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -and
+            ([int]$_.FileSystemRights -band $mask)
+        })
+        if ($open.Count -or $acl.GetOwner($sidType).Value -notin $trusted) { $parent.FullName }
+    }
 }
 
 $exe = Join-Path $PSScriptRoot 'SolarEdgeUploader.exe'
@@ -59,6 +113,34 @@ if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run t
 $dataDir = $env:SOLAREDGE_UPLOADER_DataDirectory
 if (-not $dataDir) { $dataDir = (Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).DataDirectory }
 if (-not $dataDir) { $dataDir = 'C:\ProgramData\SolarEdgeUploader' }
+$dataDir = [System.IO.Path]::GetFullPath($dataDir)
+$logDir = [Environment]::GetEnvironmentVariable('SOLAREDGE_UPLOADER_LogDirectory')
+if (-not $logDir) { $logDir = (Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).LogDirectory }
+if (-not $logDir) { $logDir = Join-Path $dataDir 'logs' }
+
+# The program folder, before the config and data folder: those may be inside it, and need stricter permissions.
+if (-not [System.IO.Directory]::GetParent($PSScriptRoot)) {
+    throw "The program is directly on the drive $PSScriptRoot. Give it a folder of its own, then run this script again from there. Nothing was changed."
+}
+$unrelated = @(Get-UnrelatedItem $PSScriptRoot @($ConfigPath, $dataDir, $logDir))
+if ($unrelated) {
+    throw ("$PSScriptRoot also holds things that aren't part of this program ($(($unrelated | Select-Object -First 3).Name -join ', ')). " +
+        'This script locks the program folder, so give the program a folder of its own (or move those things out), then run it again from there. Nothing was changed.')
+}
+Protect-Path $PSScriptRoot $true -UsersCanRead
+# The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
+Get-ChildItem -LiteralPath $PSScriptRoot -Force -File | Where-Object { $_.FullName -ne $ConfigPath } | ForEach-Object {
+    # Other settings files may hold secrets, so nobody else gets to read them.
+    Protect-Path $_.FullName $false -UsersCanRead:($_.Name -notmatch '^uploader.*\.json$' -or $_.Name -eq 'uploader.sample.json')
+}
+Write-Host "Locked $PSScriptRoot so that only Administrators and SYSTEM can change it."
+$openParents = @(Get-OpenParent $PSScriptRoot)
+if ($openParents) {
+    Write-Warning ("Other accounts on this PC may be able to rename $($openParents -join ' and '), and put another program in place of this one " +
+        'while the service is stopped. That only matters if you share this PC or are worried about malware. To avoid it, keep the program in a folder ' +
+        'that only administrators can change, such as C:\Program Files. The installation continues.')
+}
+
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
 # The config holds the SolarEdge client secret and the PVOutput API key; the data folder holds the tokens

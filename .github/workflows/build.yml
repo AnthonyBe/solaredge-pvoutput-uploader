@@ -1,5 +1,8 @@
 name: build
 
+# Every action is pinned to an exact commit, because a tag such as v3 can be moved to different code. Dependabot updates
+# the commit and the version beside it.
+
 on:
   push:
     branches: [main]
@@ -17,9 +20,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -37,7 +40,7 @@ jobs:
           Compress-Archive -Path publish/* -DestinationPath "SolarEdgeUploader-$version-win-x64.zip"
           "ZIP=SolarEdgeUploader-$version-win-x64.zip" >> $env:GITHUB_ENV
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: SolarEdgeUploader-win-x64
           path: ${{ env.ZIP }}
@@ -52,11 +55,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: SolarEdgeUploader-win-x64
 
@@ -64,25 +67,42 @@ jobs:
         shell: powershell   # Windows PowerShell 5.1, as in the README
         run: .\.github\scripts\service-smoke-test.ps1 -ZipPath (Get-Item SolarEdgeUploader-*-win-x64.zip).FullName
 
+      - name: Install in a folder outside Program Files
+        shell: powershell
+        run: .\.github\scripts\install-location-test.ps1 -ZipPath (Get-Item SolarEdgeUploader-*-win-x64.zip).FullName
+
   release:
     if: github.ref_type == 'tag'
     needs: [build, service-test]
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # attach the zip to the GitHub release
+      contents: write       # attach the zip to the GitHub release
+      id-token: write       # sign the attestation as this workflow
+      attestations: write   # save it
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/release-notes-header.md
           sparse-checkout-cone-mode: false
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: SolarEdgeUploader-win-x64
 
-      # The header (install, updating and support links for testers) goes first; GitHub's generated notes follow it.
-      - uses: softprops/action-gh-release@v3
+      # Lets anyone check that a zip was built here, from this repository's code (see the README, Part 4).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          files: SolarEdgeUploader-*-win-x64.zip
+          subject-path: SolarEdgeUploader-*-win-x64.zip
+
+      - name: Checksum
+        run: sha256sum SolarEdgeUploader-*-win-x64.zip | tee SHA256SUMS.txt
+
+      # The header (install, updating and support links for testers) goes first; GitHub's generated notes follow it.
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          files: |
+            SolarEdgeUploader-*-win-x64.zip
+            SHA256SUMS.txt
+          fail_on_unmatched_files: true
           body_path: .github/release-notes-header.md
           generate_release_notes: true
