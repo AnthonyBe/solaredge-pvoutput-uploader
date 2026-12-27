@@ -33,7 +33,7 @@ function Test-Open([string]$Path, [int]$Rights) {
 }
 function Get-Sddl([string]$Path) { (Get-Acl -LiteralPath $Path).Sddl }
 
-function Write-Config([string]$DataDirectory) {
+function Write-Config([string]$DataDirectory, [string]$Path = $config) {
     $c = Get-Content -LiteralPath (Join-Path $app 'uploader.sample.json') -Raw | ConvertFrom-Json
     $c.SolarEdge.ClientId = 'ci-client'
     $c.SolarEdge.ClientSecret = 'ci-secret'
@@ -42,12 +42,12 @@ function Write-Config([string]$DataDirectory) {
     $c.PvOutput.DryRun = $true
     $c.PvOutput | Add-Member -NotePropertyName ServiceUrl -NotePropertyValue 'https://pvoutput.invalid'
     $c.DataDirectory = $DataDirectory
-    [System.IO.File]::WriteAllText($config, ($c | ConvertTo-Json -Depth 5))   # UTF-8 without a BOM
+    [System.IO.File]::WriteAllText($Path, ($c | ConvertTo-Json -Depth 5))   # UTF-8 without a BOM
 }
 
 # Runs the installer, and returns the error it stopped with ('' if it finished).
-function Invoke-Installer([string]$Folder) {
-    try { & (Join-Path $Folder 'install-service.ps1') -WarningVariable script:warned | Out-Host; '' }
+function Invoke-Installer([string]$Folder, [string]$ConfigPath = (Join-Path $Folder 'uploader.json')) {
+    try { & (Join-Path $Folder 'install-service.ps1') -ConfigPath $ConfigPath -WarningVariable script:warned | Out-Host; '' }
     catch { "$_" }
 }
 
@@ -91,6 +91,9 @@ $backup = Join-Path $app 'SolarEdgeUploader - Copy.exe'
 Copy-Item -LiteralPath $exe -Destination $backup
 $output = icacls $backup /grant '*S-1-5-32-545:F'
 if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+$output = icacls $backup /setowner '*S-1-5-32-545'
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+Assert-That ((Get-Acl -LiteralPath $backup).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-545') 'a file belongs to a standard account'
 Copy-Item -LiteralPath $config -Destination (Join-Path $app 'uploader.old.json')
 
 Add-Type -AssemblyName System.Security
@@ -121,4 +124,38 @@ foreach ($run in 'installing', 'installing again') {
     Assert-That ((Get-Sddl $otherApp) -eq $otherBefore) "$otherApp is unchanged"
 }
 
-& (Join-Path $app 'uninstall-service.ps1')
+# --- After moving the data folder: the old one is still there, and the config is in a subfolder that others can change
+$moved = Join-Path $apps 'moved data'
+$settings = Join-Path $app 'settings'
+$movedConfig = Join-Path $settings 'uploader.json'
+Stop-Service SolarEdgeUploader
+Copy-Item -LiteralPath $data -Destination $moved -Recurse
+New-Item -ItemType Directory -Path $settings | Out-Null
+Write-Config $moved $movedConfig
+$output = icacls $settings /grant '*S-1-5-32-545:(OI)(CI)F'
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+$problem = Invoke-Installer $app $movedConfig
+Assert-That ($problem -eq '') "installing works after moving the data folder $problem"
+Start-Sleep -Seconds 10
+Assert-That ((Get-Service SolarEdgeUploader).Status -eq 'Running') 'the service is running after moving the data folder'
+Assert-That (-not (Test-Open $settings $write)) 'only administrators can change the folder that holds the config'
+foreach ($path in $movedConfig, $moved, (Join-Path $moved 'tokens.dat'), $data) { Assert-That (-not (Test-Open $path $read)) "only administrators can read $path" }
+
+New-Item -ItemType Directory -Path (Join-Path $settings 'Another program') | Out-Null
+$problem = Invoke-Installer $app $movedConfig
+Assert-That ($problem -match 'Another program') "the installer also looks in that folder: $problem"
+
+# --- 0.1.7 allowed the program and its data to share a folder. That must still work after an update.
+$shared = Join-Path $apps 'Shared'
+Expand-Archive -LiteralPath $ZipPath -DestinationPath $shared -Force
+Write-Config $shared (Join-Path $shared 'uploader.json')
+Copy-Item -LiteralPath (Join-Path $data 'tokens.dat') -Destination $shared
+$problem = Invoke-Installer $shared
+Assert-That ($problem -eq '') "installing works when the program is in its data folder $problem"
+Start-Sleep -Seconds 10
+Assert-That ((Get-Service SolarEdgeUploader).Status -eq 'Running') 'the service is running from its data folder'
+foreach ($path in @($shared) + @(Get-ChildItem -LiteralPath $shared -Force).FullName) {
+    Assert-That (-not (Test-Open $path ($write -bor $read))) "only administrators can read or change $path"
+}
+
+& (Join-Path $shared 'uninstall-service.ps1')

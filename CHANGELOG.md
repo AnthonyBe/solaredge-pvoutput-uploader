@@ -6,7 +6,7 @@
 - `install-service.ps1` locks the program folder so that only administrators can change it, wherever it is. The service has
   full rights on the PC, so anyone who could replace the exe had them too. Program Files was already safe; a folder such as
   `D:\Application\SolarEdgeUploader` wasn't. **If you installed outside Program Files, run `install-service.ps1` again
-  after updating.**
+  after this and every later update** (the README's update section has the steps).
 - The script stops, changing nothing, if the program folder also holds other things. It warns if other accounts could
   rename a folder above it.
 - `DataDirectory` can't be a whole drive, a Windows folder, a user's whole folder, or a folder that already holds other

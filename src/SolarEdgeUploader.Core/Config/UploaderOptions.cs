@@ -69,8 +69,6 @@ public sealed class UploaderOptions
         if (Location.DaylightPaddingMinutes is < 0 or > 180) yield return "Location.DaylightPaddingMinutes must be 0-180.";
         if (string.IsNullOrWhiteSpace(DataDirectory) || !Path.IsPathFullyQualified(DataDirectory))
             yield return "DataDirectory must be a full path (e.g. C:\\ProgramData\\SolarEdgeUploader): a service doesn't start in the exe's folder.";
-        else if (DataFolder.PathProblem(DataDirectory) is { } folderProblem)
-            yield return folderProblem;
         if (LogDirectory is { } logDir && !Path.IsPathFullyQualified(logDir))
             yield return "LogDirectory must be a full path.";
 

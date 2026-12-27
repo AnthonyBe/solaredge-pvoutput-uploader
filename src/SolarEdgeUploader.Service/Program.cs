@@ -23,7 +23,7 @@ builder.Configuration
 var options = builder.Configuration.Get<UploaderOptions>() ?? new UploaderOptions();
 var errors = options.Validate().ToList();
 // Before anything uses the data folder, because using it locks everyone else out of what's in it.
-if (errors.Count == 0 && DataFolder.ContentsProblem(options.DataDirectory, Path.GetFullPath(configPath), options.ResolvedLogDirectory) is { } folderProblem)
+if (errors.Count == 0 && DataFolder.Problem(options.DataDirectory, [Path.GetFullPath(configPath), options.ResolvedLogDirectory]) is { } folderProblem)
     errors.Add(folderProblem);
 if (errors.Count > 0)
 {

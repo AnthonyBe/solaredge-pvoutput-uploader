@@ -1,3 +1,6 @@
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
 namespace SolarEdgeUploader.Core.Config;
 
 /// <summary>
@@ -13,12 +16,22 @@ public static class DataFolder
     /// <summary>Files this program only ever creates in its data folder. Either one shows the folder is already in use by it.</summary>
     private static readonly string[] Signature = ["tokens.dat", "credits.json"];
 
-    /// <summary>Why this path can't be the data folder, whatever it contains; null if it can.</summary>
+    /// <summary>
+    /// Why this folder can't be the data folder; null if it can. A folder this program already uses always can: it was
+    /// locked when it was first used, and refusing it would stop a service that works.
+    /// </summary>
     /// <param name="path">A full path.</param>
+    /// <param name="own">The config file and log folder, which are allowed directly in it.</param>
     /// <param name="system">Windows' own folders; the PC's when null.</param>
-    public static string? PathProblem(string path, SystemFolders? system = null)
+    public static string? Problem(string path, IReadOnlyCollection<string> own, SystemFolders? system = null)
     {
-        system ??= SystemFolders.OfThisPc();
+        var entries = List(path);
+        if (entries.Any(e => Signature.Contains(Path.GetFileName(e), StringComparer.OrdinalIgnoreCase))) return null;
+        return PathProblem(path, system ?? SystemFolders.OfThisPc()) ?? ContentsProblem(path, entries, own);
+    }
+
+    private static string? PathProblem(string path, SystemFolders system)
+    {
         var folder = Normalise(path);
         if (Same(folder, Normalise(Path.GetPathRoot(folder)!)))
             return $"DataDirectory can't be a whole drive ({path}). {Advice}";
@@ -32,39 +45,31 @@ public static class DataFolder
         return null;
     }
 
-    /// <summary>
-    /// Why an existing folder can't become the data folder: it holds something this program didn't put there. Null if it's
-    /// missing, empty, already in use by this program, or can't be listed (a command that isn't run as administrator).
-    /// </summary>
-    /// <param name="path">A full path.</param>
-    /// <param name="own">The config file and log folder, which are allowed in it.</param>
-    public static string? ContentsProblem(string path, params string[] own)
+    private static string? ContentsProblem(string path, IEnumerable<string> entries, IReadOnlyCollection<string> own)
     {
-        List<string> entries;
-        try
-        {
-            if (!Directory.Exists(path)) return null;
-            entries = [.. Directory.EnumerateFileSystemEntries(path)];
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-
-        // A folder that's already in use was locked long ago, so an extra file in it mustn't stop the service.
-        if (entries.Any(e => Signature.Contains(Path.GetFileName(e), StringComparer.OrdinalIgnoreCase))) return null;
-        var other = entries.Where(e => !IsOwnName(Path.GetFileName(e)) && !own.Any(o => Same(Normalise(o), Normalise(e))))
+        var other = entries.Where(e => !OwnName.IsMatch(Path.GetFileName(e)) && !own.Any(o => Same(Normalise(o), Normalise(e))))
             .Select(e => Path.GetFileName(e)).Order(StringComparer.OrdinalIgnoreCase).ToList();
         return other.Count == 0 ? null
             : $"DataDirectory ({path}) already holds other files or folders ({string.Join(", ", other.Take(3))}{(other.Count > 3 ? ", ..." : "")}). {Advice}";
     }
 
-    private static bool IsOwnName(string name) =>
-        name.ToLowerInvariant() is "logs" or "update-check.json" or "desktop.ini" or "thumbs.db"
-        || name.StartsWith("site-", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("pvoutput-", StringComparison.OrdinalIgnoreCase)
-        || name.EndsWith(".lock", StringComparison.OrdinalIgnoreCase)
-        || (name.StartsWith('.') && name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
+    /// <summary>What's in the folder. Nothing if it's missing, or can't be listed (a command that isn't run as administrator).</summary>
+    private static string[] List(string path)
+    {
+        try
+        {
+            return Directory.Exists(path) ? Directory.GetFileSystemEntries(path) : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>What the program can leave in its data folder before it has a credit count or any tokens, and Windows' own small files.</summary>
+    private static readonly Regex OwnName = new(
+        @"^(logs|update-check\.json|(tokens\.dat|credits\.json)\.lock|\..+\.tmp|site-(\d+|unauthorised)|pvoutput-[a-z0-9.-]+-\d+|desktop\.ini|thumbs\.db)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string Normalise(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
@@ -92,11 +97,11 @@ public sealed record SystemFolders(string? Windows, IReadOnlyList<string> Shared
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         ];
-        // The public folder, not the current user's profile: SYSTEM's own profile is inside the Windows folder.
-        var publicFolder = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments));
+        // Not worked out from the current user's profile: SYSTEM's own profile is inside the Windows folder.
+        var users = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", "ProfilesDirectory", null) as string;
         return new SystemFolders(
             Environment.GetFolderPath(Environment.SpecialFolder.Windows) is { Length: > 0 } w ? w : null,
             [.. shared.Where(s => s.Length > 0)],
-            Path.GetDirectoryName(publicFolder));
+            string.IsNullOrWhiteSpace(users) ? null : users);
     }
 }

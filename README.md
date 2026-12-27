@@ -458,13 +458,20 @@ All the remaining steps are done in **PowerShell**, a command window built into 
 
 The program doesn't have to be in `C:\Program Files`. If you keep your programs somewhere else, for example
 `D:\Application`, use a folder such as `D:\Application\SolarEdgeUploader` wherever this guide says
-`C:\Program Files\SolarEdgeUploader`. Two things to know:
+`C:\Program Files\SolarEdgeUploader`. Three things to know:
 
-- **Give it a folder of its own**, on a drive in this PC. The setup script (Part 11) locks that folder so that only
+- **Give it a folder of its own**, on a drive in this PC that uses NTFS (almost every Windows drive does; many USB
+  sticks don't). The setup script (Part 11) locks that folder so that only
   administrators can change it, because the service runs with full rights on the PC. It doesn't change the folder above it
   or your other programs, and it stops if it finds other things in the program's folder.
 - The script may warn that other accounts could rename the folder **above** it. That's normal for a folder you made
   yourself, and only matters if you share the PC or are worried about malware. `C:\Program Files` doesn't have that gap.
+- Until Part 11, other accounts on the PC can change the files in your folder. If you share the PC, lock it yourself
+  straight after unzipping (step 9), with your own folder in this line:
+
+  ```powershell
+  icacls 'D:\Application\SolarEdgeUploader' /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+  ```
 
 ### Part 6: Create your settings file (`uploader.json`)
 
@@ -827,9 +834,22 @@ The program notes new versions in its log, but you might not look there often. G
 
 ## Updating to a new version
 
-Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't need to repeat Parts 1–3, 6, 8 or 11.
+Your settings (`uploader.json`) and your SolarEdge approval are kept. You don't need to repeat Parts 1–3, 6 or 8,
+or Part 11 if the program is in `C:\Program Files`.
 To check whether there's a newer version, run `.\SolarEdgeUploader.exe status` and look at the **Version** line, or compare
 it with [Releases](../../releases).
+
+> **Is the program somewhere other than `C:\Program Files`?** Whichever way you update, finish by running the setup script
+> again. It locks the new files, keeps your settings, and restarts the service. In PowerShell opened **as
+> administrator** (Part 5, steps 1–5), with your own folder in the second line:
+>
+> ```powershell
+> Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+> cd 'D:\Application\SolarEdgeUploader'
+> .\install-service.ps1
+> ```
+>
+> (Add `-ConfigPath <file>` if you used it when installing.)
 
 There are two ways to update: the **easy way** uses only windows and mouse clicks; the
 [PowerShell way](#updating-with-powershell) does the same with commands.
@@ -1205,7 +1225,7 @@ an existing approval with one for a different site.
 `SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It sets the program folder and the files
 directly in it so that Administrators and SYSTEM can change them and everyone else can only read them (settings files
 other than the sample can't be read either). It stops first if that folder is a whole drive or holds anything that isn't
-part of the program. It replaces the permissions on the
+part of the program, its settings, data or logs. It replaces the permissions on the
 config file and the data folder (and everything in it) with Administrators and SYSTEM only, refuses to install before
 `authorize` has been run, installs a delayed-auto-start service with restart-on-failure, and stops if any step fails.
 Pass `-ConfigPath <file>` to use a config somewhere else. The service is always installed with an explicit `--config`

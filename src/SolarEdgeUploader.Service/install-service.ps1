@@ -11,7 +11,7 @@
   app itself will use, including SOLAREDGE_UPLOADER_CONFIG and SOLAREDGE_UPLOADER_DataDirectory overrides, and the
   service is always installed with that config (--config) and that data folder (service environment).
 
-  The program can be in any folder on an NTFS drive, as long as it's a folder of its own. That folder is locked so that
+  The program can be in any folder on an NTFS or ReFS drive in this PC, as long as it's a folder of its own. That folder is locked so that
   only Administrators and SYSTEM can change it, because the service runs with full rights: whoever can replace the exe
   gets those rights. Everyone can still open and read it. No other folder is changed.
 .EXAMPLE
@@ -62,17 +62,39 @@ function Test-SameOrInside([string]$Path, [string]$Folder) {
     $p.StartsWith($f, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
-# What's in the program folder that isn't part of this program. Files the README has people make are fine (backup copies
+# A full path without a backslash at the end, except for a drive (C:\), which means something else without it.
+function Get-FullPath([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full -eq [System.IO.Path]::GetPathRoot($full)) { $full } else { $full.TrimEnd('\') }
+}
+
+# Whether this is a data folder this program uses, or used before the data folder was moved.
+function Test-DataFolder([string]$Path) {
+    (Test-Path -LiteralPath (Join-Path $Path 'tokens.dat')) -or (Test-Path -LiteralPath (Join-Path $Path 'credits.json'))
+}
+
+# The folders between the program folder and something of ours further down, e.g. 'settings' for settings\uploader.json.
+function Get-FolderBetween([string]$Folder, [string[]]$Own) {
+    foreach ($path in $Own) {
+        for ($parent = [System.IO.Directory]::GetParent($path); $parent -and $parent.FullName -ne $Folder -and (Test-SameOrInside $parent.FullName $Folder); $parent = $parent.Parent) {
+            $parent.FullName
+        }
+    }
+}
+
+# What's directly in a folder that isn't part of this program. Files the README has people make are fine (backup copies
 # of the exe, other uploader*.json files), and so are the config, data and log folder. Links never are: a link could lead
 # the permission changes somewhere else.
 function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
     Get-ChildItem -LiteralPath $Folder -Force | Where-Object {
         $item = $_
         $isLink = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
-        $isOwn = @($Own | Where-Object { Test-SameOrInside $_ $item.FullName }).Count -gt 0
-        $isKnownFile = -not $item.PSIsContainer -and
-            $item.Name -match '^(SolarEdgeUploader.*|uploader.*\.json|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
-        $isLink -or -not ($isOwn -or $isKnownFile)
+        $isOwn = $Own -contains $item.FullName
+        if (-not $isOwn -and $item.PSIsContainer) { $isOwn = Test-DataFolder $item.FullName }
+        elseif (-not $isOwn) {
+            $isOwn = $item.Name -match '^(SolarEdgeUploader.*|uploader.*\.json|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
+        }
+        $isLink -or -not $isOwn
     }
 }
 
@@ -106,41 +128,65 @@ if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'uploader.json' }
 $ConfigPath = [System.IO.Path]::GetFullPath($ConfigPath)
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "$ConfigPath not found. Copy uploader.sample.json to uploader.json and edit it." }
 
+# Same precedence as the app: SOLAREDGE_UPLOADER_DataDirectory, then the config's DataDirectory, then the default.
+try { $settings = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json }
+catch { throw "$ConfigPath isn't valid JSON. Look for a missing or extra quote, comma or brace. $_" }
+$dataDir = $env:SOLAREDGE_UPLOADER_DataDirectory
+if (-not $dataDir) { $dataDir = $settings.DataDirectory }
+if (-not $dataDir) { $dataDir = 'C:\ProgramData\SolarEdgeUploader' }
+$dataDir = Get-FullPath $dataDir
+$logDir = $env:SOLAREDGE_UPLOADER_LogDirectory
+if (-not $logDir) { $logDir = $settings.LogDirectory }
+if (-not $logDir) { $logDir = Join-Path $dataDir 'logs' }
+$logDir = Get-FullPath $logDir
+
+# Lock the program folder before running the exe. The config and data folder come later: they may be inside it, and need
+# stricter permissions.
+if (Test-SameOrInside $PSScriptRoot $dataDir) {
+    Write-Host "The program is inside its data folder ($dataDir), so it's locked along with the data."   # 0.1.7 allowed this
+} else {
+    $drive = [System.IO.Path]::GetPathRoot($PSScriptRoot)
+    if ($PSScriptRoot -eq $drive) {
+        throw "The program is directly on the drive $drive. Give it a folder of its own, then run this script again from there. Nothing was changed."
+    }
+    $format = ''
+    if ($drive -match '^[A-Za-z]:\\$') {
+        $info = New-Object System.IO.DriveInfo $drive
+        if ($info.DriveType -ne 'Network') { $format = $info.DriveFormat }
+    }
+    if ($format -notin 'NTFS', 'ReFS') {
+        throw "$PSScriptRoot can't be locked, because it isn't on an NTFS or ReFS drive in this PC. Put the program on one, such as C:, then run this script again from there. Nothing was changed."
+    }
+
+    $own = @($ConfigPath, $dataDir, $logDir)
+    $between = @(Get-FolderBetween $PSScriptRoot $own | Where-Object { -not (Test-SameOrInside $_ $dataDir) } | Select-Object -Unique)
+    $folders = @($PSScriptRoot) + @($between | Where-Object { Test-Path -LiteralPath $_ })
+    $unrelated = @($folders | ForEach-Object { Get-UnrelatedItem $_ ($own + $between) })
+    if ($unrelated) {
+        throw ("$PSScriptRoot also holds things that aren't part of this program ($(($unrelated | Select-Object -First 3).Name -join ', ')). " +
+            'This script locks the program folder, so give the program a folder of its own (or move those things out), then run it again from there. Nothing was changed.')
+    }
+    # A log folder that's in the program folder but not in the data folder is locked like the rest.
+    if ((Test-SameOrInside $logDir $PSScriptRoot) -and -not (Test-SameOrInside $logDir $dataDir) -and (Test-Path -LiteralPath $logDir)) { $folders += $logDir }
+    foreach ($folder in $folders | Select-Object -Unique) {
+        Protect-Path $folder $true -UsersCanRead
+        # The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
+        Get-ChildItem -LiteralPath $folder -Force | Where-Object { -not $_.PSIsContainer -and $_.FullName -ne $ConfigPath } | ForEach-Object {
+            # Other settings files may hold secrets, so nobody else gets to read them.
+            Protect-Path $_.FullName $false -UsersCanRead:($_.Name -notmatch '^uploader.*\.json$' -or $_.Name -eq 'uploader.sample.json')
+        }
+    }
+    Write-Host "Locked $PSScriptRoot so that only Administrators and SYSTEM can change it."
+    $openParents = @(Get-OpenParent $PSScriptRoot)
+    if ($openParents) {
+        Write-Warning ("Other accounts on this PC may be able to rename $($openParents -join ' and '), and put another program in place of this one " +
+            'while the service is stopped. That only matters if you share this PC or are worried about malware. To avoid it, keep the program in a folder ' +
+            'that only administrators can change, such as C:\Program Files. The installation continues.')
+    }
+}
+
 & $exe validate --config $ConfigPath
 if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
-
-# Same precedence as the app: SOLAREDGE_UPLOADER_DataDirectory, then the config's DataDirectory, then the default.
-$dataDir = $env:SOLAREDGE_UPLOADER_DataDirectory
-if (-not $dataDir) { $dataDir = (Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).DataDirectory }
-if (-not $dataDir) { $dataDir = 'C:\ProgramData\SolarEdgeUploader' }
-$dataDir = [System.IO.Path]::GetFullPath($dataDir)
-$logDir = [Environment]::GetEnvironmentVariable('SOLAREDGE_UPLOADER_LogDirectory')
-if (-not $logDir) { $logDir = (Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).LogDirectory }
-if (-not $logDir) { $logDir = Join-Path $dataDir 'logs' }
-
-# The program folder, before the config and data folder: those may be inside it, and need stricter permissions.
-if (-not [System.IO.Directory]::GetParent($PSScriptRoot)) {
-    throw "The program is directly on the drive $PSScriptRoot. Give it a folder of its own, then run this script again from there. Nothing was changed."
-}
-$unrelated = @(Get-UnrelatedItem $PSScriptRoot @($ConfigPath, $dataDir, $logDir))
-if ($unrelated) {
-    throw ("$PSScriptRoot also holds things that aren't part of this program ($(($unrelated | Select-Object -First 3).Name -join ', ')). " +
-        'This script locks the program folder, so give the program a folder of its own (or move those things out), then run it again from there. Nothing was changed.')
-}
-Protect-Path $PSScriptRoot $true -UsersCanRead
-# The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
-Get-ChildItem -LiteralPath $PSScriptRoot -Force -File | Where-Object { $_.FullName -ne $ConfigPath } | ForEach-Object {
-    # Other settings files may hold secrets, so nobody else gets to read them.
-    Protect-Path $_.FullName $false -UsersCanRead:($_.Name -notmatch '^uploader.*\.json$' -or $_.Name -eq 'uploader.sample.json')
-}
-Write-Host "Locked $PSScriptRoot so that only Administrators and SYSTEM can change it."
-$openParents = @(Get-OpenParent $PSScriptRoot)
-if ($openParents) {
-    Write-Warning ("Other accounts on this PC may be able to rename $($openParents -join ' and '), and put another program in place of this one " +
-        'while the service is stopped. That only matters if you share this PC or are worried about malware. To avoid it, keep the program in a folder ' +
-        'that only administrators can change, such as C:\Program Files. The installation continues.')
-}
-
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
 # The config holds the SolarEdge client secret and the PVOutput API key; the data folder holds the tokens
