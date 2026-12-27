@@ -83,7 +83,7 @@ function Get-FolderBetween([string]$Folder, [string[]]$Own) {
 }
 
 # What's directly in a folder that isn't part of this program. Files the README has people make are fine (backup copies
-# of the exe, other uploader*.json files), and so are the config, data and log folder. Links never are: a link could lead
+# of the exe, other uploader*.json files), and so are the log files, and the config, data and log folder. Links never are: a link could lead
 # the permission changes somewhere else.
 function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
     Get-ChildItem -LiteralPath $Folder -Force | Where-Object {
@@ -92,7 +92,7 @@ function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
         $isOwn = $Own -contains $item.FullName
         if (-not $isOwn -and $item.PSIsContainer) { $isOwn = Test-DataFolder $item.FullName }
         elseif (-not $isOwn) {
-            $isOwn = $item.Name -match '^(SolarEdgeUploader.*|uploader.*\.json|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
+            $isOwn = $item.Name -match '^(SolarEdgeUploader.*|uploader.*\.json|uploader-\d{4}-\d\d-\d\d\.log|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
         }
         $isLink -or -not $isOwn
     }

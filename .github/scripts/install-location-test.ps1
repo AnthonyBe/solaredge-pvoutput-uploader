@@ -95,6 +95,7 @@ $output = icacls $backup /setowner '*S-1-5-32-545'
 if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
 Assert-That ((Get-Acl -LiteralPath $backup).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-545') 'a file belongs to a standard account'
 Copy-Item -LiteralPath $config -Destination (Join-Path $app 'uploader.old.json')
+Set-Content -LiteralPath (Join-Path $app 'uploader-2026-12-26.log') -Value 'a log, from when LogDirectory was the program folder'
 
 Add-Type -AssemblyName System.Security
 $now = [DateTimeOffset]::UtcNow

@@ -849,7 +849,8 @@ it with [Releases](../../releases).
 > .\install-service.ps1
 > ```
 >
-> (Add `-ConfigPath <file>` if you used it when installing.)
+> (Add `-ConfigPath <file>` if you used it when installing. If you set `SOLAREDGE_UPLOADER_CONFIG` or
+> `SOLAREDGE_UPLOADER_DataDirectory` then, set it again in this window first.)
 
 There are two ways to update: the **easy way** uses only windows and mouse clicks; the
 [PowerShell way](#updating-with-powershell) does the same with commands.
