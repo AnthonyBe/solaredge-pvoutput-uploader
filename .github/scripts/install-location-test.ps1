@@ -69,6 +69,7 @@ Write-Host "Running as $([System.Security.Principal.WindowsIdentity]::GetCurrent
 # --- Data folders that must be refused, before anything is locked
 $unreadable = Join-Path $apps 'Unreadable'
 New-Item -ItemType Directory -Path $unreadable | Out-Null
+Set-Content -LiteralPath (Join-Path $unreadable 'private.txt') -Value 'not ours'
 $output = icacls $unreadable /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(RC)'
 if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
 foreach ($bad in $unreadable, 'C:\', 'C:\ProgramData', 'C:\Users', $env:SystemRoot, $otherApp, $apps) {

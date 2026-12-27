@@ -46,11 +46,14 @@ public static class DataFolder
 
     private static string? ContentsProblem(string path, IReadOnlyCollection<string> own)
     {
-        if (!Directory.Exists(path)) return null;
         string[] entries;
         try
         {
             entries = Directory.GetFileSystemEntries(path);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;   // Not Directory.Exists, which also says no to a folder this account can't look at.
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

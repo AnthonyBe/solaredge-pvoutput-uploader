@@ -50,6 +50,15 @@ public class DataFolderTests
     }
 
     [Fact]
+    public void Something_that_cannot_be_listed_is_refused()
+    {
+        using var dir = new TempDir();
+        var file = Path.Combine(dir.Path, "file");
+        File.WriteAllText(file, "");
+        Assert.Contains("can't be checked", DataFolder.Problem(file, []), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_folder_with_someone_elses_files_is_refused_and_names_them()
     {
         using var dir = new TempDir();
