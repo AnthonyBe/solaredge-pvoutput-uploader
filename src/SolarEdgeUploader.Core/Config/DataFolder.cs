@@ -25,9 +25,8 @@ public static class DataFolder
     /// <param name="system">Windows' own folders; the PC's when null.</param>
     public static string? Problem(string path, IReadOnlyCollection<string> own, SystemFolders? system = null)
     {
-        var entries = List(path);
-        if (entries.Any(e => Signature.Contains(Path.GetFileName(e), StringComparer.OrdinalIgnoreCase))) return null;
-        return PathProblem(path, system ?? SystemFolders.OfThisPc()) ?? ContentsProblem(path, entries, own);
+        if (Signature.Any(name => File.Exists(Path.Combine(path, name)))) return null;
+        return PathProblem(path, system ?? SystemFolders.OfThisPc()) ?? ContentsProblem(path, own);
     }
 
     private static string? PathProblem(string path, SystemFolders system)
@@ -45,25 +44,23 @@ public static class DataFolder
         return null;
     }
 
-    private static string? ContentsProblem(string path, IEnumerable<string> entries, IReadOnlyCollection<string> own)
+    private static string? ContentsProblem(string path, IReadOnlyCollection<string> own)
     {
+        if (!Directory.Exists(path)) return null;
+        string[] entries;
+        try
+        {
+            entries = Directory.GetFileSystemEntries(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Never lock a folder without knowing what's in it.
+            return $"DataDirectory ({path}) can't be checked: {e.Message} Run this from an administrator PowerShell. If you did, use another folder.";
+        }
         var other = entries.Where(e => !OwnName.IsMatch(Path.GetFileName(e)) && !own.Any(o => Same(Normalise(o), Normalise(e))))
             .Select(e => Path.GetFileName(e)).Order(StringComparer.OrdinalIgnoreCase).ToList();
         return other.Count == 0 ? null
             : $"DataDirectory ({path}) already holds other files or folders ({string.Join(", ", other.Take(3))}{(other.Count > 3 ? ", ..." : "")}). {Advice}";
-    }
-
-    /// <summary>What's in the folder. Nothing if it's missing, or can't be listed (a command that isn't run as administrator).</summary>
-    private static string[] List(string path)
-    {
-        try
-        {
-            return Directory.Exists(path) ? Directory.GetFileSystemEntries(path) : [];
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
     }
 
     /// <summary>What the program can leave in its data folder before it has a credit count or any tokens, and Windows' own small files.</summary>

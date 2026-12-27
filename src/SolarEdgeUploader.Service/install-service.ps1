@@ -82,17 +82,24 @@ function Get-FolderBetween([string]$Folder, [string[]]$Own) {
     }
 }
 
-# What's directly in a folder that isn't part of this program. Files the README has people make are fine (backup copies
-# of the exe, other uploader*.json files), and so are the log files, and the config, data and log folder. Links never are: a link could lead
-# the permission changes somewhere else.
+# The program's own files, which everyone may read, including backup copies of the exe.
+$PublicFile = '^(SolarEdgeUploader.*|uploader\.sample\.json|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
+# Other settings files and logs, which people can have in the program folder too.
+$PrivateFile = '^(uploader.*\.json|uploader-\d{4}-\d\d-\d\d\.log)$'
+# What the program keeps in its data folder.
+$DataItem = '^(tokens\.dat|credits\.json|update-check\.json|(tokens\.dat|credits\.json)\.lock|\..+\.tmp|logs|site-(\d+|unauthorised)|pvoutput-[a-z0-9.-]+-\d+)$'
+
+# What's directly in a folder that isn't part of this program. $Own is the config, data and log folder. Data left behind
+# when the data folder was moved is fine too. Links never are: a link could lead the permission changes somewhere else.
 function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
+    $holdsData = Test-DataFolder $Folder
     Get-ChildItem -LiteralPath $Folder -Force | Where-Object {
         $item = $_
         $isLink = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
-        $isOwn = $Own -contains $item.FullName
-        if (-not $isOwn -and $item.PSIsContainer) { $isOwn = Test-DataFolder $item.FullName }
-        elseif (-not $isOwn) {
-            $isOwn = $item.Name -match '^(SolarEdgeUploader.*|uploader.*\.json|uploader-\d{4}-\d\d-\d\d\.log|(un)?install-service.*\.ps1|(README|LICENSE|CHANGELOG).*|desktop\.ini|thumbs\.db)$'
+        $isOwn = $Own -contains $item.FullName -or ($holdsData -and $item.Name -match $DataItem)
+        if (-not $isOwn) {
+            if ($item.PSIsContainer) { $isOwn = Test-DataFolder $item.FullName }
+            else { $isOwn = $item.Name -match $PublicFile -or $item.Name -match $PrivateFile }
         }
         $isLink -or -not $isOwn
     }
@@ -129,7 +136,8 @@ $ConfigPath = [System.IO.Path]::GetFullPath($ConfigPath)
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "$ConfigPath not found. Copy uploader.sample.json to uploader.json and edit it." }
 
 # Same precedence as the app: SOLAREDGE_UPLOADER_DataDirectory, then the config's DataDirectory, then the default.
-try { $settings = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json }
+$configText = Get-Content -LiteralPath $ConfigPath -Raw
+try { $settings = $configText | ConvertFrom-Json }
 catch { throw "$ConfigPath isn't valid JSON. Look for a missing or extra quote, comma or brace. $_" }
 $dataDir = $env:SOLAREDGE_UPLOADER_DataDirectory
 if (-not $dataDir) { $dataDir = $settings.DataDirectory }
@@ -161,20 +169,27 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
     $own = @($ConfigPath, $dataDir, $logDir)
     $between = @(Get-FolderBetween $PSScriptRoot $own | Where-Object { -not (Test-SameOrInside $_ $dataDir) } | Select-Object -Unique)
     $folders = @($PSScriptRoot) + @($between | Where-Object { Test-Path -LiteralPath $_ })
-    $unrelated = @($folders | ForEach-Object { Get-UnrelatedItem $_ ($own + $between) })
+    # A log folder that's in the program folder but not in the data folder. It must hold nothing but logs.
+    $logFolder = @($logDir | Where-Object {
+        (Test-SameOrInside $_ $PSScriptRoot) -and -not (Test-SameOrInside $_ $dataDir) -and $folders -notcontains $_ -and (Test-Path -LiteralPath $_) })
+    $unrelated = @($folders + $logFolder | ForEach-Object { Get-UnrelatedItem $_ ($own + $between) })
     if ($unrelated) {
         throw ("$PSScriptRoot also holds things that aren't part of this program ($(($unrelated | Select-Object -First 3).Name -join ', ')). " +
             'This script locks the program folder, so give the program a folder of its own (or move those things out), then run it again from there. Nothing was changed.')
     }
-    # A log folder that's in the program folder but not in the data folder is locked like the rest.
-    if ((Test-SameOrInside $logDir $PSScriptRoot) -and -not (Test-SameOrInside $logDir $dataDir) -and (Test-Path -LiteralPath $logDir)) { $folders += $logDir }
-    foreach ($folder in $folders | Select-Object -Unique) {
+    foreach ($folder in $folders) {
+        $items = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $between -notcontains $_.FullName })
+        $public = @($items | Where-Object { -not $_.PSIsContainer -and $_.FullName -ne $ConfigPath -and $_.Name -match $PublicFile })
+        # Settings, data and logs may be private, so nobody else gets to read them. They come before the folder, whose own
+        # permissions would otherwise reach them, even if this script then stopped.
+        $items | Where-Object { $public -notcontains $_ } | ForEach-Object { Protect-Path $_.FullName $_.PSIsContainer }
         Protect-Path $folder $true -UsersCanRead
         # The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
-        Get-ChildItem -LiteralPath $folder -Force | Where-Object { -not $_.PSIsContainer -and $_.FullName -ne $ConfigPath } | ForEach-Object {
-            # Other settings files may hold secrets, so nobody else gets to read them.
-            Protect-Path $_.FullName $false -UsersCanRead:($_.Name -notmatch '^uploader.*\.json$' -or $_.Name -eq 'uploader.sample.json')
-        }
+        $public | ForEach-Object { Protect-Path $_.FullName $false -UsersCanRead }
+    }
+    foreach ($folder in $logFolder) {
+        Protect-Path $folder $true
+        Get-ChildItem -LiteralPath $folder -Force | ForEach-Object { Protect-Path $_.FullName $_.PSIsContainer }
     }
     Write-Host "Locked $PSScriptRoot so that only Administrators and SYSTEM can change it."
     $openParents = @(Get-OpenParent $PSScriptRoot)
@@ -187,6 +202,8 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
 
 & $exe validate --config $ConfigPath
 if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
+# The data folder locked below must be the one that was just checked.
+if ((Get-Content -LiteralPath $ConfigPath -Raw) -cne $configText) { throw "$ConfigPath was changed while this script was running. Run it again." }
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
 # The config holds the SolarEdge client secret and the PVOutput API key; the data folder holds the tokens

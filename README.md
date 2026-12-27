@@ -467,10 +467,13 @@ The program doesn't have to be in `C:\Program Files`. If you keep your programs 
 - The script may warn that other accounts could rename the folder **above** it. That's normal for a folder you made
   yourself, and only matters if you share the PC or are worried about malware. `C:\Program Files` doesn't have that gap.
 - Until Part 11, other accounts on the PC can change the files in your folder. If you share the PC, lock it yourself
-  straight after unzipping (step 9), with your own folder in this line:
+  straight after unzipping (step 9), with your own folder in the first line:
 
   ```powershell
-  icacls 'D:\Application\SolarEdgeUploader' /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+  $folder = 'D:\Application\SolarEdgeUploader'
+  icacls $folder /setowner "*S-1-5-32-544" /T
+  icacls $folder /reset /T
+  icacls $folder /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
   ```
 
 ### Part 6: Create your settings file (`uploader.json`)
@@ -1148,7 +1151,7 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | `Location.DaylightPaddingMinutes` | `30` | Data is fetched from this long before sunrise to this long after sunset (0–180). |
 | **Top level (not inside any section)** | | |
 | `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
-| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path to a folder of its own, because it gets locked to Administrators and SYSTEM with everything in it. A whole drive, a Windows folder, a user's whole folder, or a folder that already holds other files is refused. |
+| `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path to a folder of its own, because it gets locked to Administrators and SYSTEM with everything in it. A whole drive, a Windows folder, a user's whole folder, or a folder that already holds other files is refused. If `uploader.json` is in it, it has to be directly in it, not in a subfolder. |
 | `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
 | `CheckForUpdates` | `true` | Ask GitHub once a day whether there's a newer version, and say so in the log. See [It tells you when there's a new version](#it-tells-you-when-theres-a-new-version). |
 
@@ -1224,8 +1227,8 @@ an existing approval with one for a different site.
 
 `install-service.ps1` uses the same config and data paths as the program (including the
 `SOLAREDGE_UPLOADER_CONFIG` and `SOLAREDGE_UPLOADER_DataDirectory` overrides). It sets the program folder and the files
-directly in it so that Administrators and SYSTEM can change them and everyone else can only read them (settings files
-other than the sample can't be read either). It stops first if that folder is a whole drive or holds anything that isn't
+directly in it so that Administrators and SYSTEM can change them and everyone else can only read them (nobody else
+can read any settings, data or logs in it). It stops first if that folder is a whole drive or holds anything that isn't
 part of the program, its settings, data or logs. It replaces the permissions on the
 config file and the data folder (and everything in it) with Administrators and SYSTEM only, refuses to install before
 `authorize` has been run, installs a delayed-auto-start service with restart-on-failure, and stops if any step fails.

@@ -66,7 +66,11 @@ $appsBefore = Get-Sddl $apps
 $otherBefore = Get-Sddl $otherApp
 
 # --- Data folders that must be refused, before anything is locked
-foreach ($bad in 'C:\', 'C:\ProgramData', 'C:\Users', $env:SystemRoot, $otherApp, $apps) {
+$unreadable = Join-Path $apps 'Unreadable'
+New-Item -ItemType Directory -Path $unreadable | Out-Null
+$output = icacls $unreadable /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(RC)'
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+foreach ($bad in $unreadable, 'C:\', 'C:\ProgramData', 'C:\Users', $env:SystemRoot, $otherApp, $apps) {
     $before = Get-Sddl $bad
     Write-Config $bad
     foreach ($command in 'validate', 'status') {
@@ -75,6 +79,19 @@ foreach ($bad in 'C:\', 'C:\ProgramData', 'C:\Users', $env:SystemRoot, $otherApp
     }
     Assert-That ((Get-Sddl $bad) -eq $before) "the permissions of $bad are unchanged"
 }
+
+# --- The README's commands for locking the folder before the first use, with a right that isn't inherited
+$output = icacls $app /grant '*S-1-5-11:(OI)(CI)M'
+$output = icacls $app /setowner '*S-1-5-32-544' /T
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+$output = icacls $app /reset /T
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+$output = icacls $app /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+foreach ($path in $app, $exe) { Assert-That (-not (Test-Open $path $write)) "the README's commands lock $path" }
+$output = icacls $app /reset /T   # back to how it was unzipped
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+Assert-That (Test-Open $exe $write) 'and it is open again for the tests below'
 
 # --- The program among other things: refused, with nothing changed
 Write-Config $data
@@ -85,6 +102,14 @@ $problem = Invoke-Installer $app
 Assert-That ($problem -match 'Another program') "the installer stops when the folder isn't the program's own: $problem"
 Assert-That ((Get-Sddl $app) -eq $before) 'and changes nothing'
 Remove-Item -LiteralPath $stray
+
+# --- Settings that turn out to be wrong: the installer stops, and the secrets still can't be read by others
+Write-Config $otherApp
+$problem = Invoke-Installer $app
+Assert-That ($problem -match 'configuration errors') "the installer stops at a wrong setting: $problem"
+Assert-That (-not (Test-Open $config $read)) 'and only administrators can read the config'
+Assert-That ((Get-Sddl $otherApp) -eq $otherBefore) 'and the refused data folder is unchanged'
+Write-Config $data
 
 # --- A folder of its own, with a file that a standard account owns and has its own rights to
 $backup = Join-Path $app 'SolarEdgeUploader - Copy.exe'
@@ -117,6 +142,7 @@ foreach ($run in 'installing', 'installing again') {
     foreach ($path in @($app) + @(Get-ChildItem -LiteralPath $app -Force).FullName) {
         Assert-That (-not (Test-Open $path $write)) "only administrators can change $path"
     }
+    Assert-That (-not (Test-Open (Join-Path $app 'uploader-2026-12-26.log') $read)) 'only administrators can read a log'
     foreach ($path in $exe, (Join-Path $app 'README.md')) { Assert-That (Test-Open $path $read) "everyone can still read $path" }
     foreach ($path in $config, (Join-Path $app 'uploader.old.json'), $data, (Join-Path $data 'tokens.dat')) {
         Assert-That (-not (Test-Open $path $read)) "only administrators can read $path"
@@ -158,5 +184,31 @@ Assert-That ((Get-Service SolarEdgeUploader).Status -eq 'Running') 'the service 
 foreach ($path in @($shared) + @(Get-ChildItem -LiteralPath $shared -Force).FullName) {
     Assert-That (-not (Test-Open $path ($write -bor $read))) "only administrators can read or change $path"
 }
+
+# --- Then moving the data out, with a separate log folder. The old data stays behind, and must stay private.
+$out = Join-Path $apps 'data moved out'
+$logs = Join-Path $shared 'service logs'
+Stop-Service SolarEdgeUploader
+New-Item -ItemType Directory -Path $out, $logs | Out-Null
+foreach ($name in 'tokens.dat', 'credits.json') { Copy-Item -LiteralPath (Join-Path $shared $name) -Destination $out }
+$sharedConfig = Join-Path $shared 'uploader.json'
+Write-Config $out $sharedConfig
+$c = Get-Content -LiteralPath $sharedConfig -Raw | ConvertFrom-Json
+$c | Add-Member -NotePropertyName LogDirectory -NotePropertyValue $logs
+[System.IO.File]::WriteAllText($sharedConfig, ($c | ConvertTo-Json -Depth 5))
+$notLog = Join-Path $logs 'private.txt'
+Set-Content -LiteralPath $notLog -Value 'not a log'
+$before = Get-Sddl $logs
+$problem = Invoke-Installer $shared
+Assert-That ($problem -match 'private\.txt' -and (Get-Sddl $logs) -eq $before) "the installer stops at a log folder with other files: $problem"
+Remove-Item -LiteralPath $notLog
+$problem = Invoke-Installer $shared
+Assert-That ($problem -eq '') "installing works after moving the data out of the program folder $problem"
+Start-Sleep -Seconds 10
+Assert-That ((Get-Service SolarEdgeUploader).Status -eq 'Running') 'the service is running with the data moved out'
+foreach ($path in $sharedConfig, $out, $logs, (Join-Path $shared 'tokens.dat'), (Join-Path $shared 'credits.json')) {
+    Assert-That (-not (Test-Open $path ($write -bor $read))) "only administrators can read or change $path"
+}
+Assert-That (Test-Open (Join-Path $shared 'SolarEdgeUploader.exe') $read) 'everyone can read the exe again'
 
 & (Join-Path $shared 'uninstall-service.ps1')
