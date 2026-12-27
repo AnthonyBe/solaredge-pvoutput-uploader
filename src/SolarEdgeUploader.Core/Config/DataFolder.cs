@@ -51,7 +51,7 @@ public static class DataFolder
         {
             entries = Directory.GetFileSystemEntries(path);
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (!File.Exists(path))
         {
             return null;   // Not Directory.Exists, which also says no to a folder this account can't look at.
         }
