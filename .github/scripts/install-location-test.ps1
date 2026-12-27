@@ -64,6 +64,7 @@ Expand-Archive -LiteralPath $ZipPath -DestinationPath $app -Force
 Assert-That (Test-Open $exe $write) 'before installing, other accounts can replace the exe (so this test means something)'
 $appsBefore = Get-Sddl $apps
 $otherBefore = Get-Sddl $otherApp
+Write-Host "Running as $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
 # --- Data folders that must be refused, before anything is locked
 $unreadable = Join-Path $apps 'Unreadable'
@@ -75,7 +76,7 @@ foreach ($bad in $unreadable, 'C:\', 'C:\ProgramData', 'C:\Users', $env:SystemRo
     Write-Config $bad
     foreach ($command in 'validate', 'status') {
         $result = Invoke-Uploader $command
-        Assert-That ($result.ExitCode -eq 2 -and $result.Text -match 'DataDirectory') "'$command' refuses the data folder $bad"
+        Assert-That ($result.ExitCode -eq 2 -and $result.Text -match 'DataDirectory') "'$command' refuses the data folder $bad (exit code $($result.ExitCode): $($result.Text.Trim()))"
     }
     Assert-That ((Get-Sddl $bad) -eq $before) "the permissions of $bad are unchanged"
 }
