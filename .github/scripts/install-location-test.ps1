@@ -84,6 +84,7 @@ foreach ($bad in $unreadable, 'C:\', 'C:\ProgramData', 'C:\Users', $env:SystemRo
 
 # --- The README's commands for locking the folder before the first use, with a right that isn't inherited
 $output = icacls $app /grant '*S-1-5-11:(OI)(CI)M'
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
 $output = icacls $app /setowner '*S-1-5-32-544' /T
 if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
 $output = icacls $app /reset /T
@@ -104,6 +105,16 @@ $problem = Invoke-Installer $app
 Assert-That ($problem -match 'Another program') "the installer stops when the folder isn't the program's own: $problem"
 Assert-That ((Get-Sddl $app) -eq $before) 'and changes nothing'
 Remove-Item -LiteralPath $stray
+
+# --- A data folder in the program folder, with someone else's files in it
+$notData = Join-Path $app 'not data'
+New-Item -ItemType Directory -Path $notData | Out-Null
+Set-Content -LiteralPath (Join-Path $notData 'private.txt') -Value 'not ours'
+Write-Config $notData
+$before = Get-Sddl $notData
+$problem = Invoke-Installer $app
+Assert-That ($problem -match 'private\.txt' -and (Get-Sddl $notData) -eq $before) "the installer refuses that data folder and leaves it alone: $problem"
+Remove-Item -LiteralPath $notData -Recurse
 
 # --- Settings that turn out to be wrong: the installer stops, and the secrets still can't be read by others
 Write-Config $otherApp
@@ -203,7 +214,7 @@ Set-Content -LiteralPath $notLog -Value 'not a log'
 $before = Get-Sddl $logs
 $problem = Invoke-Installer $shared
 Assert-That ($problem -match 'private\.txt' -and (Get-Sddl $logs) -eq $before) "the installer stops at a log folder with other files: $problem"
-Remove-Item -LiteralPath $notLog
+Remove-Item -LiteralPath $logs -Recurse   # the installer has to make it, or the service's would be readable
 $problem = Invoke-Installer $shared
 Assert-That ($problem -eq '') "installing works after moving the data out of the program folder $problem"
 Start-Sleep -Seconds 10
@@ -211,6 +222,17 @@ Assert-That ((Get-Service SolarEdgeUploader).Status -eq 'Running') 'the service 
 foreach ($path in $sharedConfig, $out, $logs, (Join-Path $shared 'tokens.dat'), (Join-Path $shared 'credits.json')) {
     Assert-That (-not (Test-Open $path ($write -bor $read))) "only administrators can read or change $path"
 }
+$written = @(Get-ChildItem -LiteralPath $logs -Force)
+Assert-That ($written.Count -gt 0) 'the service logs to the new log folder'
+foreach ($file in $written) { Assert-That (-not (Test-Open $file.FullName $read)) "only administrators can read $($file.FullName)" }
 Assert-That (Test-Open (Join-Path $shared 'SolarEdgeUploader.exe') $read) 'everyone can read the exe again'
+
+# --- A log folder set only in this window has to reach the service, which doesn't get this window's variables
+$env:SOLAREDGE_UPLOADER_LogDirectory = Join-Path $shared 'logs from variable'
+$problem = Invoke-Installer $shared
+Assert-That ($problem -eq '') "installing works with the log folder in a variable $problem"
+Start-Sleep -Seconds 10
+Remove-Item Env:\SOLAREDGE_UPLOADER_LogDirectory
+Assert-That (@(Get-ChildItem -LiteralPath (Join-Path $shared 'logs from variable') -Filter 'uploader-*.log').Count -gt 0) 'the service logs there too'
 
 & (Join-Path $shared 'uninstall-service.ps1')

@@ -73,6 +73,12 @@ function Test-DataFolder([string]$Path) {
     (Test-Path -LiteralPath (Join-Path $Path 'tokens.dat')) -or (Test-Path -LiteralPath (Join-Path $Path 'credits.json'))
 }
 
+# Whether this is a log folder used before LogDirectory was changed: it holds this program's logs and nothing else.
+function Test-LogFolder([string]$Path) {
+    $items = @(Get-ChildItem -LiteralPath $Path -Force)
+    $items.Count -gt 0 -and -not ($items | Where-Object { $_.PSIsContainer -or $_.Name -notmatch '^uploader-\d{4}-\d\d-\d\d\.log$' })
+}
+
 # The folders between the program folder and something of ours further down, e.g. 'settings' for settings\uploader.json.
 function Get-FolderBetween([string]$Folder, [string[]]$Own) {
     foreach ($path in $Own) {
@@ -89,8 +95,8 @@ $PrivateFile = '^(uploader.*\.json|uploader-\d{4}-\d\d-\d\d\.log)$'
 # What the program keeps in its data folder.
 $DataItem = '^(tokens\.dat|credits\.json|update-check\.json|(tokens\.dat|credits\.json)\.lock|\..+\.tmp|logs|site-(\d+|unauthorised)|pvoutput-[a-z0-9.-]+-\d+)$'
 
-# What's directly in a folder that isn't part of this program. $Own is the config, data and log folder. Data left behind
-# when the data folder was moved is fine too. Links never are: a link could lead the permission changes somewhere else.
+# What's directly in a folder that isn't part of this program. $Own is the config, data and log folder. Data and
+# logs left behind when those folders were moved are fine too. Links never are: a link could lead the permission changes somewhere else.
 function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
     $holdsData = Test-DataFolder $Folder
     Get-ChildItem -LiteralPath $Folder -Force | Where-Object {
@@ -98,7 +104,7 @@ function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
         $isLink = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
         $isOwn = $Own -contains $item.FullName -or ($holdsData -and $item.Name -match $DataItem)
         if (-not $isOwn) {
-            if ($item.PSIsContainer) { $isOwn = Test-DataFolder $item.FullName }
+            if ($item.PSIsContainer) { $isOwn = (Test-DataFolder $item.FullName) -or (Test-LogFolder $item.FullName) }
             else { $isOwn = $item.Name -match $PublicFile -or $item.Name -match $PrivateFile }
         }
         $isLink -or -not $isOwn
@@ -130,8 +136,9 @@ $exe = Join-Path $PSScriptRoot 'SolarEdgeUploader.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "SolarEdgeUploader.exe not found in $PSScriptRoot" }
 
 # Same precedence as the app: -ConfigPath, then SOLAREDGE_UPLOADER_CONFIG, then uploader.json next to the exe.
-if (-not $ConfigPath) { $ConfigPath = $env:SOLAREDGE_UPLOADER_CONFIG }
-if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'uploader.json' }
+# A relative -ConfigPath starts at the current folder, as in any script; the variable's at the exe's folder, as in the app.
+if ($ConfigPath) { $ConfigPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigPath) }
+else { $ConfigPath = [System.IO.Path]::Combine($PSScriptRoot, $(if ($env:SOLAREDGE_UPLOADER_CONFIG) { $env:SOLAREDGE_UPLOADER_CONFIG } else { 'uploader.json' })) }
 $ConfigPath = [System.IO.Path]::GetFullPath($ConfigPath)
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "$ConfigPath not found. Copy uploader.sample.json to uploader.json and edit it." }
 
@@ -177,20 +184,38 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
         throw ("$PSScriptRoot also holds things that aren't part of this program ($(($unrelated | Select-Object -First 3).Name -join ', ')). " +
             'This script locks the program folder, so give the program a folder of its own (or move those things out), then run it again from there. Nothing was changed.')
     }
+    # The program refuses a data folder with other files in it, but it can only run once its own folder is locked. So one
+    # in there is checked here first, before its permissions change.
+    if ((Test-SameOrInside $dataDir $PSScriptRoot) -and (Test-Path -LiteralPath $dataDir) -and -not (Test-DataFolder $dataDir)) {
+        $other = @(Get-ChildItem -LiteralPath $dataDir -Force | Where-Object { $_.Name -notmatch $DataItem -and $_.Name -notmatch '^(desktop\.ini|thumbs\.db)$' -and $own -notcontains $_.FullName })
+        if ($other) {
+            throw "The data folder $dataDir already holds other files or folders ($(($other | Select-Object -First 3).Name -join ', ')). Set DataDirectory to a folder of its own, then run this script again. Nothing was changed."
+        }
+    }
+
+    # A new log folder in the program folder is made now, or the service would make one that everyone can read.
+    if ((Test-SameOrInside $logDir $PSScriptRoot) -and -not (Test-SameOrInside $logDir $dataDir) -and -not (Test-Path -LiteralPath $logDir)) {
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        $folders = @($PSScriptRoot) + @($between | Where-Object { Test-Path -LiteralPath $_ })
+        $logFolder = @($logDir)
+    }
+
+    # Settings, data and logs may be private, so nobody else gets to read them. They all come first: the folders' own
+    # permissions would otherwise reach them, even if this script then stopped.
+    $public = @()
     foreach ($folder in $folders) {
-        $items = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $between -notcontains $_.FullName })
-        $public = @($items | Where-Object { -not $_.PSIsContainer -and $_.FullName -ne $ConfigPath -and $_.Name -match $PublicFile })
-        # Settings, data and logs may be private, so nobody else gets to read them. They come before the folder, whose own
-        # permissions would otherwise reach them, even if this script then stopped.
-        $items | Where-Object { $public -notcontains $_ } | ForEach-Object { Protect-Path $_.FullName $_.PSIsContainer }
-        Protect-Path $folder $true -UsersCanRead
-        # The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
-        $public | ForEach-Object { Protect-Path $_.FullName $false -UsersCanRead }
+        foreach ($item in Get-ChildItem -LiteralPath $folder -Force | Where-Object { $between -notcontains $_.FullName }) {
+            if (-not $item.PSIsContainer -and $item.FullName -ne $ConfigPath -and $item.Name -match $PublicFile) { $public += $item.FullName }
+            else { Protect-Path $item.FullName $item.PSIsContainer }
+        }
     }
     foreach ($folder in $logFolder) {
         Protect-Path $folder $true
         Get-ChildItem -LiteralPath $folder -Force | ForEach-Object { Protect-Path $_.FullName $_.PSIsContainer }
     }
+    foreach ($folder in $folders) { Protect-Path $folder $true -UsersCanRead }
+    # The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
+    foreach ($file in $public) { Protect-Path $file $false -UsersCanRead }
     Write-Host "Locked $PSScriptRoot so that only Administrators and SYSTEM can change it."
     $openParents = @(Get-OpenParent $PSScriptRoot)
     if ($openParents) {
@@ -200,15 +225,15 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
     }
 }
 
+# The config holds the SolarEdge client secret and the PVOutput API key. It's locked before it's checked, so nobody else
+# can change it in between, and the data folder locked below is the one that was checked.
+Protect-Path $ConfigPath $false
+if ((Get-Content -LiteralPath $ConfigPath -Raw) -cne $configText) { throw "$ConfigPath was changed while this script was running. Run it again." }
 & $exe validate --config $ConfigPath
 if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
-# The data folder locked below must be the one that was just checked.
-if ((Get-Content -LiteralPath $ConfigPath -Raw) -cne $configText) { throw "$ConfigPath was changed while this script was running. Run it again." }
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
-# The config holds the SolarEdge client secret and the PVOutput API key; the data folder holds the tokens
-# (machine-scope DPAPI, so the ACL is what keeps other local accounts out).
-Protect-Path $ConfigPath $false
+# The data folder holds the tokens (machine-scope DPAPI, so the ACL is what keeps other local accounts out).
 Protect-Path $dataDir $true
 if (Get-ChildItem -LiteralPath $dataDir -Force) {
     # Existing files and folders: make Administrators the owner (an owner can always change a file's permissions),
@@ -246,8 +271,9 @@ Invoke-Native 'Setting delayed automatic start' { sc.exe config $ServiceName sta
 # service doesn't inherit this shell's environment, and a machine-wide variable could otherwise point it elsewhere.
 $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
 $serviceEnv = @((Get-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction SilentlyContinue).Environment |
-    Where-Object { $_ -and $_ -notlike 'SOLAREDGE_UPLOADER_DataDirectory=*' })
+    Where-Object { $_ -and $_ -notlike 'SOLAREDGE_UPLOADER_DataDirectory=*' -and $_ -notlike 'SOLAREDGE_UPLOADER_LogDirectory=*' })
 $serviceEnv += "SOLAREDGE_UPLOADER_DataDirectory=$([System.IO.Path]::GetFullPath($dataDir))"
+if ($env:SOLAREDGE_UPLOADER_LogDirectory) { $serviceEnv += "SOLAREDGE_UPLOADER_LogDirectory=$logDir" }
 Set-ItemProperty -LiteralPath $serviceKey -Name Environment -Type MultiString -Value ([string[]]$serviceEnv)
 # Restart automatically after a crash: 1 min, 1 min, 5 min; reset the count after a day. The failure flag makes a stop
 # with a non-zero exit code (the app's fatal-error path) count as a failure too, not just a crash.

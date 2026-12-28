@@ -853,7 +853,7 @@ it with [Releases](../../releases).
 > ```
 >
 > (Add `-ConfigPath <file>` if you used it when installing. If you set `SOLAREDGE_UPLOADER_CONFIG` or
-> `SOLAREDGE_UPLOADER_DataDirectory` then, set it again in this window first.)
+> another `SOLAREDGE_UPLOADER_…` variable just for that window, set it again in this window first.)
 
 There are two ways to update: the **easy way** uses only windows and mouse clicks; the
 [PowerShell way](#updating-with-powershell) does the same with commands.
@@ -1152,7 +1152,7 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | **Top level (not inside any section)** | | |
 | `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
 | `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path to a folder of its own, because it gets locked to Administrators and SYSTEM with everything in it. A whole drive, a Windows folder, a user's whole folder, or a folder that already holds other files is refused. If `uploader.json` is in it, it has to be directly in it, not in a subfolder. |
-| `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. |
+| `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. The setup script locks it only if it's inside the program or data folder. Anywhere else, other accounts may be able to read the logs, which hold no secrets. |
 | `CheckForUpdates` | `true` | Ask GitHub once a day whether there's a newer version, and say so in the log. See [It tells you when there's a new version](#it-tells-you-when-theres-a-new-version). |
 
 ### Free-tier credit maths (Sydney, December)
