@@ -24,11 +24,11 @@ $write = [int][System.Security.AccessControl.FileSystemRights]'WriteData, Append
 $read = [int][System.Security.AccessControl.FileSystemRights]::ReadData
 
 # Whether an account other than Administrators and SYSTEM has any of these rights (or owns it, so could take them).
-function Test-Open([string]$Path, [int]$Rights) {
+function Test-Open([string]$Path, [int]$Rights, [switch]$IgnoreOwner) {
     $sid = [System.Security.Principal.SecurityIdentifier]
     $admins = 'S-1-5-32-544', 'S-1-5-18'
     $acl = Get-Acl -LiteralPath $Path
-    $acl.GetOwner($sid).Value -notin $admins -or @($acl.GetAccessRules($true, $true, $sid) | Where-Object {
+    (-not $IgnoreOwner -and $acl.GetOwner($sid).Value -notin $admins) -or @($acl.GetAccessRules($true, $true, $sid) | Where-Object {
         $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $admins -and ([int]$_.FileSystemRights -band $Rights) }).Count -gt 0
 }
 function Get-Sddl([string]$Path) { (Get-Acl -LiteralPath $Path).Sddl }
@@ -114,7 +114,18 @@ Write-Config $notData
 $before = Get-Sddl $notData
 $problem = Invoke-Installer $app
 Assert-That ($problem -match 'private\.txt' -and (Get-Sddl $notData) -eq $before) "the installer refuses that data folder and leaves it alone: $problem"
+# A folder with the name of one of our files doesn't make it ours
+New-Item -ItemType Directory -Path (Join-Path $notData 'tokens.dat') | Out-Null
+$problem = Invoke-Installer $app
+Assert-That ($problem -match 'private\.txt' -and (Get-Sddl $notData) -eq $before) 'and so it does with a folder named tokens.dat in it'
 Remove-Item -LiteralPath $notData -Recurse
+
+# --- Another program that already had the config open could still change it
+Write-Config $data
+$handle = [System.IO.File]::Open($config, 'Open', 'ReadWrite', 'ReadWrite')
+$problem = Invoke-Installer $app
+$handle.Dispose()
+Assert-That ($problem -match 'in use by another program' -and -not (Test-Path -LiteralPath $data)) "the installer stops while the config can be written to: $problem"
 
 # --- Settings that turn out to be wrong: the installer stops, and the secrets still can't be read by others
 Write-Config $otherApp
@@ -160,6 +171,10 @@ foreach ($run in 'installing', 'installing again') {
     foreach ($path in $config, (Join-Path $app 'uploader.old.json'), $data, (Join-Path $data 'tokens.dat')) {
         Assert-That (-not (Test-Open $path $read)) "only administrators can read $path"
     }
+    $later = Join-Path $app 'uploader-2099-01-01.log'   # tomorrow's log, if LogDirectory is the program folder
+    Set-Content -LiteralPath $later -Value 'a later log'
+    Assert-That (-not (Test-Open $later $read -IgnoreOwner)) 'only administrators can read a file made in the program folder later'
+    Remove-Item -LiteralPath $later
     Assert-That ((Get-Sddl $apps) -eq $appsBefore) "$apps is unchanged"
     Assert-That ((Get-Sddl $otherApp) -eq $otherBefore) "$otherApp is unchanged"
 }
@@ -228,11 +243,15 @@ foreach ($file in $written) { Assert-That (-not (Test-Open $file.FullName $read)
 Assert-That (Test-Open (Join-Path $shared 'SolarEdgeUploader.exe') $read) 'everyone can read the exe again'
 
 # --- A log folder set only in this window has to reach the service, which doesn't get this window's variables
+$oldLog = $written[0].FullName
+$output = icacls $oldLog /grant '*S-1-5-32-545:F'
+if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
 $env:SOLAREDGE_UPLOADER_LogDirectory = Join-Path $shared 'logs from variable'
 $problem = Invoke-Installer $shared
 Assert-That ($problem -eq '') "installing works with the log folder in a variable $problem"
 Start-Sleep -Seconds 10
 Remove-Item Env:\SOLAREDGE_UPLOADER_LogDirectory
 Assert-That (@(Get-ChildItem -LiteralPath (Join-Path $shared 'logs from variable') -Filter 'uploader-*.log').Count -gt 0) 'the service logs there too'
+Assert-That (-not (Test-Open $oldLog ($write -bor $read))) 'only administrators can read or change a log in the old log folder'
 
 & (Join-Path $shared 'uninstall-service.ps1')

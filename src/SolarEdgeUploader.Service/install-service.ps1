@@ -37,7 +37,8 @@ function Invoke-Native([string]$What, [scriptblock]$Command) {
 }
 
 # Replace the whole DACL with Administrators + SYSTEM (full control), no inheritance, owner Administrators.
-# -UsersCanRead lets everyone else open and run what's there, but not change it.
+# -UsersCanRead lets everyone else open this file or folder, but not change it. It doesn't pass on to what's in a folder,
+# so a file or folder made there later (a log, for example) stays private.
 function Protect-Path([string]$Path, [bool]$IsDirectory, [switch]$UsersCanRead) {
     $acl = Get-Acl -LiteralPath $Path
     $acl.SetAccessRuleProtection($true, $false)
@@ -49,10 +50,25 @@ function Protect-Path([string]$Path, [bool]$IsDirectory, [switch]$UsersCanRead) 
     }
     if ($UsersCanRead) {
         $id = New-Object System.Security.Principal.SecurityIdentifier $UsersSid
-        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $id, 'ReadAndExecute', $inherit, 'None', 'Allow'))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $id, 'ReadAndExecute', 'Allow'))
     }
     $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier $AdministratorsSid))
     Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# Lock a folder and everything in it to Administrators and SYSTEM.
+function Protect-Tree([string]$Path) {
+    Protect-Path $Path $true
+    if (Get-ChildItem -LiteralPath $Path -Force) {
+        # Existing files and folders: make Administrators the owner (an owner can always change a file's permissions),
+        # then drop their own entries so they inherit the folder's. /C carries on past a failing file so the rest are
+        # still fixed; the output names any file that failed.
+        $children = Join-Path $Path '*'
+        $output = icacls $children /setowner "*$AdministratorsSid" /T /C /Q 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Taking ownership of files in $Path failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
+        $output = icacls $children /reset /T /C /Q 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Resetting permissions inside $Path failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
+    }
 }
 
 # True if $Path is $Folder or somewhere inside it.
@@ -70,7 +86,7 @@ function Get-FullPath([string]$Path) {
 
 # Whether this is a data folder this program uses, or used before the data folder was moved.
 function Test-DataFolder([string]$Path) {
-    (Test-Path -LiteralPath (Join-Path $Path 'tokens.dat')) -or (Test-Path -LiteralPath (Join-Path $Path 'credits.json'))
+    (Test-Path -LiteralPath (Join-Path $Path 'tokens.dat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $Path 'credits.json') -PathType Leaf)
 }
 
 # Whether this is a log folder used before LogDirectory was changed: it holds this program's logs and nothing else.
@@ -206,13 +222,11 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
     foreach ($folder in $folders) {
         foreach ($item in Get-ChildItem -LiteralPath $folder -Force | Where-Object { $between -notcontains $_.FullName }) {
             if (-not $item.PSIsContainer -and $item.FullName -ne $ConfigPath -and $item.Name -match $PublicFile) { $public += $item.FullName }
-            else { Protect-Path $item.FullName $item.PSIsContainer }
+            elseif ($item.PSIsContainer) { Protect-Tree $item.FullName }
+            else { Protect-Path $item.FullName $false }
         }
     }
-    foreach ($folder in $logFolder) {
-        Protect-Path $folder $true
-        Get-ChildItem -LiteralPath $folder -Force | ForEach-Object { Protect-Path $_.FullName $_.PSIsContainer }
-    }
+    foreach ($folder in $logFolder) { Protect-Tree $folder }
     foreach ($folder in $folders) { Protect-Path $folder $true -UsersCanRead }
     # The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
     foreach ($file in $public) { Protect-Path $file $false -UsersCanRead }
@@ -225,26 +239,20 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
     }
 }
 
-# The config holds the SolarEdge client secret and the PVOutput API key. It's locked before it's checked, so nobody else
-# can change it in between, and the data folder locked below is the one that was checked.
+# The config holds the SolarEdge client secret and the PVOutput API key. It's locked before it's checked, and kept open so
+# that nothing can write to it (not even a program that opened it earlier) until the data folder it names is locked too.
 Protect-Path $ConfigPath $false
-if ((Get-Content -LiteralPath $ConfigPath -Raw) -cne $configText) { throw "$ConfigPath was changed while this script was running. Run it again." }
-& $exe validate --config $ConfigPath
-if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
-New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-
-# The data folder holds the tokens (machine-scope DPAPI, so the ACL is what keeps other local accounts out).
-Protect-Path $dataDir $true
-if (Get-ChildItem -LiteralPath $dataDir -Force) {
-    # Existing files and folders: make Administrators the owner (an owner can always change a file's permissions),
-    # then drop their own entries so they inherit the folder's. /C carries on past a failing file so the rest are
-    # still fixed; the output names any file that failed.
-    $children = Join-Path $dataDir '*'
-    $output = icacls $children /setowner "*$AdministratorsSid" /T /C /Q 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Taking ownership of files in the data folder failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
-    $output = icacls $children /reset /T /C /Q 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Resetting permissions inside the data folder failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
+try { $configHeld = [System.IO.File]::Open($ConfigPath, 'Open', 'Read', 'Read') }
+catch { throw "$ConfigPath is in use by another program. Close that program, then run this script again. $_" }
+try {
+    if ((Get-Content -LiteralPath $ConfigPath -Raw) -cne $configText) { throw "$ConfigPath was changed while this script was running. Run it again." }
+    & $exe validate --config $ConfigPath
+    if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
+    # The data folder holds the tokens (machine-scope DPAPI, so the ACL is what keeps other local accounts out).
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    Protect-Tree $dataDir
 }
+finally { $configHeld.Dispose() }
 Write-Host "Restricted $ConfigPath and $dataDir to Administrators and SYSTEM."
 
 if (-not (Test-Path -LiteralPath (Join-Path $dataDir 'tokens.dat'))) {

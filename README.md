@@ -1062,8 +1062,8 @@ what happened.
 
 The logs are in `C:\ProgramData\SolarEdgeUploader\logs`, one file per day, named `uploader-YYYY-MM-DD.log`. They're
 kept for 30 days. (If you changed `DataDirectory` or set `LogDirectory` in `uploader.json`, they're in
-`<DataDirectory>\logs` or `<LogDirectory>` instead: use that path in the command below.) The folder is locked to
-administrators (Part 11), so copy the file out with PowerShell instead of File Explorer:
+`<DataDirectory>\logs` or `<LogDirectory>` instead: use that path in the command below.) Unless you
+chose a log folder outside the program and data folders, it's locked to administrators (Part 11), so copy the file out with PowerShell instead of File Explorer:
 
 1. Open **PowerShell as administrator** (Part 5, steps 1–5).
 2. Paste this, change the date to the day of the problem, and press **Enter**:
