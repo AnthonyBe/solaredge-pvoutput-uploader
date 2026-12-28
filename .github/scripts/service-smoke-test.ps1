@@ -44,7 +44,8 @@ $encrypted = [System.Security.Cryptography.ProtectedData]::Protect(
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 [System.IO.File]::WriteAllBytes((Join-Path $data 'tokens.dat'), $encrypted)
 
-& (Join-Path $app 'install-service.ps1')
+& (Join-Path $app 'install-service.ps1') -WarningVariable warned
+Assert-That (-not ($warned -match 'may be able to rename')) 'no other account can rename a folder above Program Files'
 Start-Sleep -Seconds $WaitSeconds
 
 $log = Get-ChildItem -LiteralPath (Join-Path $data 'logs') -Filter 'uploader-*.log' -ErrorAction SilentlyContinue |

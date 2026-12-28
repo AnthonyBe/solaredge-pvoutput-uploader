@@ -9,7 +9,8 @@ using SolarEdgeUploader.Service;
 //   SolarEdgeUploader.exe status              credits used, next poll, what's been fetched
 //   --config <file>                           use a config file other than uploader.json next to the exe
 var configPath = ArgValue(args, "--config") ?? Environment.GetEnvironmentVariable("SOLAREDGE_UPLOADER_CONFIG")
-                 ?? Path.Combine(AppContext.BaseDirectory, "uploader.json");
+                 ?? "uploader.json";
+configPath = Path.GetFullPath(configPath, AppContext.BaseDirectory);   // a relative path starts at the exe's folder
 var optionValues = new HashSet<string?> { ArgValue(args, "--config"), ArgValue(args, "--code"), ArgValue(args, "--site") };
 var command = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal) && !optionValues.Contains(a))?.ToLowerInvariant() ?? "run";
 
@@ -17,11 +18,14 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings {
 builder.Configuration.Sources.Clear();
 builder.Configuration
     .AddJsonFile(configPath, optional: false, reloadOnChange: false)
-    // e.g. SOLAREDGE_UPLOADER_SolarEdge__ClientSecret / SOLAREDGE_UPLOADER_PvOutput__ApiKey keep secrets out of the file
+    // e.g. SOLAREDGE_UPLOADER_PvOutput__DryRun. Not for secrets: other accounts can read a machine-wide variable.
     .AddEnvironmentVariables("SOLAREDGE_UPLOADER_");
 
 var options = builder.Configuration.Get<UploaderOptions>() ?? new UploaderOptions();
 var errors = options.Validate().ToList();
+// Before anything uses the data folder, because using it locks everyone else out of what's in it.
+if (errors.Count == 0 && DataFolder.Problem(options.DataDirectory, [configPath, options.ResolvedLogDirectory]) is { } folderProblem)
+    errors.Add(folderProblem);
 if (errors.Count > 0)
 {
     Console.Error.WriteLine($"Configuration errors in {configPath}:");

@@ -262,6 +262,13 @@ Other API 2.1–2.3 changes reviewed for this release, with no code change neede
   sets its owner to Administrators and its ACL to Administrators + SYSTEM (protected, no inheritance) whenever it runs
   elevated, and `authorize` refuses to save tokens if that fails. The install script does the same for the config
   file and everything already in the data folder.
+- Because using the data folder locks it, `DataFolder` first refuses one that isn't the program's own: a drive, a Windows
+  folder, a user's whole folder, or an existing folder with other files in it. A folder with `tokens.dat` or `credits.json`
+  is already in use, and already locked, so it's always accepted: an update mustn't stop a service that works.
+- The service runs as LocalSystem, so the program folder has to be locked as well: whoever can replace the exe gets its
+  rights. The install script locks it wherever it is instead of insisting on Program Files, so people can use their own
+  programs folder. It never changes the folder above, which would affect other programs; if other accounts could rename
+  that one, it only warns. It stops when the program folder holds anything else, so it can't lock a shared folder.
 - `invalid_grant`, `invalid_request`, `invalid_client` and `unauthorized_client` mean the grant was refused: a clear
   "run authorize again" error, and the worker waits an hour between attempts (no credits are spent). Other OAuth
   errors, timeouts and unreadable replies are temporary and retried at the next poll with the stored grant.

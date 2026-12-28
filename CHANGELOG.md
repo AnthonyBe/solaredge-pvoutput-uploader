@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.8 — 2026-12-28
+
+### Safer installation
+- `install-service.ps1` locks the program folder so that only administrators can change it, wherever it is. The service has
+  full rights on the PC, so anyone who could replace the exe had them too. Program Files was already safe; a folder such as
+  `D:\Application\SolarEdgeUploader` wasn't. **If you installed outside Program Files, run `install-service.ps1` again
+  after this and every later update** (the README's update section has the steps).
+- The script stops, changing nothing, if the program folder also holds other things. It warns if other accounts could
+  rename a folder above it.
+- `DataDirectory` can't be a whole drive, a Windows folder, a user's whole folder, or a folder that already holds other
+  files, because everything in it gets locked. Data folders already in use carry on working.
+
+### Releases
+- Each release has a checksum (`SHA256SUMS.txt`) and a signed record from GitHub of how the zip was built. See Part 4 of
+  the README for how to check it.
+- The GitHub Actions that build a release are pinned to exact commits.
+
+### Documentation
+- README: how to install to a different folder.
+- README: keep secrets in `uploader.json`, not in environment variables, which other accounts on the PC can read.
+- New `SECURITY.md`: how to report a security problem privately.
+
 ## 0.1.7 — 2026-12-24
 
 ### New version check

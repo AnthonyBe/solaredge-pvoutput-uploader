@@ -6,3 +6,6 @@ contact_links:
   - name: Support policy
     url: https://github.com/AnthonyBe/solaredge-pvoutput-uploader#support
     about: What help is available, and what to include so a problem can be looked into.
+  - name: Report a security problem privately
+    url: https://github.com/AnthonyBe/solaredge-pvoutput-uploader/security/advisories/new
+    about: For something that could let someone attack the people using this program. Please don't post it in a public issue.
