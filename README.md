@@ -464,8 +464,9 @@ The program doesn't have to be in `C:\Program Files`. If you keep your programs 
   sticks don't). The setup script (Part 11) locks that folder so that only
   administrators can change it, because the service runs with full rights on the PC. It doesn't change the folder above it
   or your other programs, and it stops if it finds other things in the program's folder.
-- The script may warn that other accounts could rename the folder **above** it. That's normal for a folder you made
-  yourself, and only matters if you share the PC or are worried about malware. `C:\Program Files` doesn't have that gap.
+- The script may warn that other accounts could rename or replace things in the folder **above** it, or above your settings
+  or data if you moved those. That's normal for a folder you made yourself, and only matters if you share the PC or are
+  worried about malware. `C:\Program Files` doesn't have that gap.
 - Until Part 11, other accounts on the PC can change the files in your folder. If you share the PC, lock it yourself
   straight after unzipping (step 9), with your own folder in the first line:
 
@@ -1003,7 +1004,7 @@ Get-Service SolarEdgeUploader
 | `validate`: *"PvOutput.StatusIntervalMinutes must be 5 or 15"* | Set your PVOutput Status Interval to 5 (Part 1, step 7), and `StatusIntervalMinutes` to the same value. |
 | *"DataDirectory can't be …"* or *"DataDirectory … already holds other files or folders"* | The data folder gets locked, so it has to be a folder of its own. Use `C:\\ProgramData\\SolarEdgeUploader`, or a new, empty folder. |
 | `install-service.ps1`: *"… also holds things that aren't part of this program"* | The setup script locks the program folder, so it has to be the program's own. Move the program into its own folder (see [Using a different folder](#using-a-different-folder)), or move the other things out. |
-| `install-service.ps1`: *"Other accounts on this PC may be able to rename …"* | Only a warning. See [Using a different folder](#using-a-different-folder). |
+| `install-service.ps1`: *"Other accounts on this PC may be able to rename or replace …"* | Only a warning. See [Using a different folder](#using-a-different-folder). |
 | `authorize`: *"Couldn't restrict … to Administrators and SYSTEM"* | PowerShell isn't running as administrator. Close it and reopen it **as administrator** (Part 5). |
 | `authorize`: the browser shows *"This site can't be reached"* or an error at `localhost:8765` after approving | Common and expected (see the note in Part 8). Follow [If step 6 didn't happen](#if-step-6-didnt-happen). |
 | `authorize`: *"SolarEdge didn't accept the code"* | The code expired or was already used. Run `authorize` again and be quicker with the manual step. |
@@ -1152,7 +1153,7 @@ The table is grouped the same way as `uploader.json`. A setting written `Section
 | **Top level (not inside any section)** | | |
 | `TimeZone` | PC's | The site's time zone, IANA or Windows id, e.g. `Australia/Sydney`. |
 | `DataDirectory` | `C:\ProgramData\SolarEdgeUploader` | Tokens, credit count, fetched data, sent log. Must be a full path to a folder of its own, because it gets locked to Administrators and SYSTEM with everything in it. A whole drive, a Windows folder, a user's whole folder, or a folder that already holds other files is refused. If `uploader.json` is in it, it has to be directly in it, not in a subfolder. |
-| `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. The setup script locks it only if it's inside the program or data folder. Anywhere else, other accounts may be able to read the logs, which hold no secrets. |
+| `LogDirectory` | `<DataDirectory>\logs` | Must be a full path if set. The setup script locks it only if it's inside the program or data folder. Anywhere else, other accounts may be able to read the logs, which hold no secrets. If `SOLAREDGE_UPLOADER_LogDirectory` was set when you ran the setup script, that folder is used instead, until you clear the variable and run the script again. |
 | `CheckForUpdates` | `true` | Ask GitHub once a day whether there's a newer version, and say so in the log. See [It tells you when there's a new version](#it-tells-you-when-theres-a-new-version). |
 
 ### Free-tier credit maths (Sydney, December)

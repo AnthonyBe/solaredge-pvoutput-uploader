@@ -56,17 +56,28 @@ function Protect-Path([string]$Path, [bool]$IsDirectory, [switch]$UsersCanRead) 
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-# Lock a folder and everything in it to Administrators and SYSTEM.
+# Links anywhere in a folder (without following them).
+function Get-Link([string]$Folder) {
+    foreach ($item in Get-ChildItem -LiteralPath $Folder -Force) {
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $item.FullName }
+        elseif ($item.PSIsContainer) { Get-Link $item.FullName }
+    }
+}
+
+# Lock a folder and everything in it to Administrators and SYSTEM. Not if there's a link in it, which could lead the
+# changes to another file.
 function Protect-Tree([string]$Path) {
+    $links = @(Get-Link $Path)
+    if ($links) { throw "$($links[0]) is a link to somewhere else, so $Path can't be locked safely. Remove the link, then run this script again." }
     Protect-Path $Path $true
     if (Get-ChildItem -LiteralPath $Path -Force) {
         # Existing files and folders: make Administrators the owner (an owner can always change a file's permissions),
         # then drop their own entries so they inherit the folder's. /C carries on past a failing file so the rest are
         # still fixed; the output names any file that failed.
         $children = Join-Path $Path '*'
-        $output = icacls $children /setowner "*$AdministratorsSid" /T /C /Q 2>&1
+        $output = icacls $children /setowner "*$AdministratorsSid" /T /C /L /Q 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Taking ownership of files in $Path failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
-        $output = icacls $children /reset /T /C /Q 2>&1
+        $output = icacls $children /reset /T /C /L /Q 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Resetting permissions inside $Path failed (exit code $LASTEXITCODE):`n$($output -join "`n")" }
     }
 }
@@ -84,9 +95,14 @@ function Get-FullPath([string]$Path) {
     if ($full -eq [System.IO.Path]::GetPathRoot($full)) { $full } else { $full.TrimEnd('\') }
 }
 
-# Whether this is a data folder this program uses, or used before the data folder was moved.
+# Whether this is a data folder this program has used.
 function Test-DataFolder([string]$Path) {
     (Test-Path -LiteralPath (Join-Path $Path 'tokens.dat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $Path 'credits.json') -PathType Leaf)
+}
+
+# Whether this is a data folder left behind when it was moved: it holds this program's data and nothing else.
+function Test-OldDataFolder([string]$Path) {
+    (Test-DataFolder $Path) -and -not (Get-ChildItem -LiteralPath $Path -Force | Where-Object { $_.Name -notmatch $DataItem -and $_.Name -notmatch $PrivateFile })
 }
 
 # Whether this is a log folder used before LogDirectory was changed: it holds this program's logs and nothing else.
@@ -120,7 +136,7 @@ function Get-UnrelatedItem([string]$Folder, [string[]]$Own) {
         $isLink = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
         $isOwn = $Own -contains $item.FullName -or ($holdsData -and $item.Name -match $DataItem)
         if (-not $isOwn) {
-            if ($item.PSIsContainer) { $isOwn = (Test-DataFolder $item.FullName) -or (Test-LogFolder $item.FullName) }
+            if ($item.PSIsContainer) { $isOwn = (Test-OldDataFolder $item.FullName) -or (Test-LogFolder $item.FullName) }
             else { $isOwn = $item.Name -match $PublicFile -or $item.Name -match $PrivateFile }
         }
         $isLink -or -not $isOwn
@@ -135,6 +151,7 @@ function Get-OpenParent([string]$Folder) {
     $trusted = $AdministratorsSid, $SystemSid, $TrustedInstallerSid
     $sidType = [System.Security.Principal.SecurityIdentifier]
     for ($parent = [System.IO.Directory]::GetParent($Folder); $parent; $parent = $parent.Parent) {
+        if (-not $parent.Exists) { continue }   # this script makes it later
         $acl = Get-Acl -LiteralPath $parent.FullName
         # A drive itself can't be renamed, so there only the right to delete what's in it matters.
         $mask = $deleteChild -bor $takeOver
@@ -200,6 +217,11 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
         throw ("$PSScriptRoot also holds things that aren't part of this program ($(($unrelated | Select-Object -First 3).Name -join ', ')). " +
             'This script locks the program folder, so give the program a folder of its own (or move those things out), then run it again from there. Nothing was changed.')
     }
+    # Links deeper down, in the data and log folders.
+    $links = @($folders | ForEach-Object { Get-ChildItem -LiteralPath $_ -Force } | Where-Object { $_.PSIsContainer -and $between -notcontains $_.FullName } |
+        ForEach-Object { Get-Link $_.FullName })
+    if ($links) { throw "$($links[0]) is a link to somewhere else, so its folder can't be locked safely. Remove the link, then run this script again. Nothing was changed." }
+
     # The program refuses a data folder with other files in it, but it can only run once its own folder is locked. So one
     # in there is checked here first, before its permissions change.
     if ((Test-SameOrInside $dataDir $PSScriptRoot) -and (Test-Path -LiteralPath $dataDir) -and -not (Test-DataFolder $dataDir)) {
@@ -231,20 +253,22 @@ if (Test-SameOrInside $PSScriptRoot $dataDir) {
     # The files too: one unzipped without administrator rights belongs to that account, which could then change it back.
     foreach ($file in $public) { Protect-Path $file $false -UsersCanRead }
     Write-Host "Locked $PSScriptRoot so that only Administrators and SYSTEM can change it."
-    $openParents = @(Get-OpenParent $PSScriptRoot)
-    if ($openParents) {
-        Write-Warning ("Other accounts on this PC may be able to rename $($openParents -join ' and '), and put another program in place of this one " +
-            'while the service is stopped. That only matters if you share this PC or are worried about malware. To avoid it, keep the program in a folder ' +
-            'that only administrators can change, such as C:\Program Files. The installation continues.')
-    }
 }
 
-# The config holds the SolarEdge client secret and the PVOutput API key. It's locked before it's checked, and kept open so
-# that nothing can write to it (not even a program that opened it earlier) until the data folder it names is locked too.
-Protect-Path $ConfigPath $false
+# A warning, not a refusal: people can keep the program, its config and its data where they like.
+$openParents = @($PSScriptRoot, $ConfigPath, $dataDir | ForEach-Object { Get-OpenParent $_ } | Select-Object -Unique)
+if ($openParents) {
+    Write-Warning ("Other accounts on this PC may be able to rename or replace things in $($openParents -join ' and '), and so put another program, " +
+        'config or data folder in place of this one while the service is stopped. That only matters if you share this PC or are worried about malware. To avoid it, ' +
+        'keep them in folders that only administrators can change, such as C:\Program Files. The installation continues.')
+}
+
+# The config holds the SolarEdge client secret and the PVOutput API key. It's kept open so that nothing can write to it or
+# replace it (not even a program that opened it earlier) while it's locked and checked, and the data folder it names is too.
 try { $configHeld = [System.IO.File]::Open($ConfigPath, 'Open', 'Read', 'Read') }
 catch { throw "$ConfigPath is in use by another program. Close that program, then run this script again. $_" }
 try {
+    Protect-Path $ConfigPath $false
     if ((Get-Content -LiteralPath $ConfigPath -Raw) -cne $configText) { throw "$ConfigPath was changed while this script was running. Run it again." }
     & $exe validate --config $ConfigPath
     if ($LASTEXITCODE -ne 0) { throw 'Fix the configuration errors above, then run this script again.' }
@@ -281,7 +305,10 @@ $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
 $serviceEnv = @((Get-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction SilentlyContinue).Environment |
     Where-Object { $_ -and $_ -notlike 'SOLAREDGE_UPLOADER_DataDirectory=*' -and $_ -notlike 'SOLAREDGE_UPLOADER_LogDirectory=*' })
 $serviceEnv += "SOLAREDGE_UPLOADER_DataDirectory=$([System.IO.Path]::GetFullPath($dataDir))"
-if ($env:SOLAREDGE_UPLOADER_LogDirectory) { $serviceEnv += "SOLAREDGE_UPLOADER_LogDirectory=$logDir" }
+if ($env:SOLAREDGE_UPLOADER_LogDirectory) {
+    $serviceEnv += "SOLAREDGE_UPLOADER_LogDirectory=$logDir"
+    Write-Host "The service will log to $logDir, from SOLAREDGE_UPLOADER_LogDirectory, whatever the config says. To change that, clear the variable and run this script again."
+}
 Set-ItemProperty -LiteralPath $serviceKey -Name Environment -Type MultiString -Value ([string[]]$serviceEnv)
 # Restart automatically after a crash: 1 min, 1 min, 5 min; reset the count after a day. The failure flag makes a stop
 # with a non-zero exit code (the app's fatal-error path) count as a failure too, not just a crash.

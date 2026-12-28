@@ -246,6 +246,26 @@ Assert-That (Test-Open (Join-Path $shared 'SolarEdgeUploader.exe') $read) 'every
 $oldLog = $written[0].FullName
 $output = icacls $oldLog /grant '*S-1-5-32-545:F'
 if ($LASTEXITCODE -ne 0) { throw "icacls failed: $output" }
+
+# A link among the old logs, to a file that isn't ours
+$target = Join-Path $otherApp 'settings.txt'
+$link = Join-Path $logs 'uploader-2026-01-01.log'
+$output = cmd /c mklink "$link" "$target"
+if ($LASTEXITCODE -ne 0) { throw "mklink failed: $output" }
+$before = Get-Sddl $target
+$env:SOLAREDGE_UPLOADER_LogDirectory = Join-Path $shared 'logs from variable'
+$problem = Invoke-Installer $shared
+Assert-That ($problem -match 'uploader-2026-01-01\.log' -and (Get-Sddl $target) -eq $before) "the installer stops at a link and leaves its target alone: $problem"
+Remove-Item -LiteralPath $link
+
+# Something that looks like an old data folder, with another file in it
+$notOld = Join-Path $shared 'old data'
+New-Item -ItemType Directory -Path $notOld | Out-Null
+foreach ($name in 'tokens.dat', 'private.txt') { Set-Content -LiteralPath (Join-Path $notOld $name) -Value 'x' }
+$before = Get-Sddl $notOld
+$problem = Invoke-Installer $shared
+Assert-That ($problem -match 'old data' -and (Get-Sddl $notOld) -eq $before) "the installer stops at an old data folder with other files: $problem"
+Remove-Item -LiteralPath $notOld -Recurse
 $env:SOLAREDGE_UPLOADER_LogDirectory = Join-Path $shared 'logs from variable'
 $problem = Invoke-Installer $shared
 Assert-That ($problem -eq '') "installing works with the log folder in a variable $problem"
@@ -253,5 +273,14 @@ Start-Sleep -Seconds 10
 Remove-Item Env:\SOLAREDGE_UPLOADER_LogDirectory
 Assert-That (@(Get-ChildItem -LiteralPath (Join-Path $shared 'logs from variable') -Filter 'uploader-*.log').Count -gt 0) 'the service logs there too'
 Assert-That (-not (Test-Open $oldLog ($write -bor $read))) 'only administrators can read or change a log in the old log folder'
+
+# --- A config outside the program folder, where other accounts could swap it: allowed, with a warning
+$configs = Join-Path $apps 'configs'
+$outside = Join-Path $configs 'uploader.json'
+New-Item -ItemType Directory -Path $configs | Out-Null
+Copy-Item -LiteralPath $sharedConfig -Destination $outside
+$problem = Invoke-Installer $shared $outside
+Assert-That ($problem -eq '' -and "$script:warned" -match [regex]::Escape($configs)) "a config elsewhere works, with a warning about its folder $problem"
+Assert-That (-not (Test-Open $outside ($write -bor $read))) 'and only administrators can read or change it'
 
 & (Join-Path $shared 'uninstall-service.ps1')
