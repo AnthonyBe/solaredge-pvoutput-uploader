@@ -1,0 +1,5 @@
+# Settings for the "Workflow security" check: https://docs.zizmor.sh/configuration/
+rules:
+  # A style suggestion, not a security problem: it prefers GitHub's own command to the release action.
+  superfluous-actions:
+    disable: true

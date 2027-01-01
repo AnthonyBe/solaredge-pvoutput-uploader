@@ -40,6 +40,7 @@ It ends with a summary to paste into the pull request's Testing section.
 | All tests pass, and cover at least 95% of the lines in `SolarEdgeUploader.Core` | `scripts/check.ps1` |
 | Same version in `Directory.Build.props` and `CHANGELOG.md` | `scripts/check.ps1` |
 | The published Windows program builds | GitHub: `build` |
+| Workflows pin their actions, keep untrusted text out of scripts and don't keep credentials | GitHub: `Workflow security` |
 | Complete pull request title and description | GitHub: `PR description` |
 | Security problems | GitHub: code scanning |
 | Everything a machine can't check | The template's lists, and both reviews |

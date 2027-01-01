@@ -18,9 +18,26 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
       # The same command contributors run, in the PowerShell that comes with Windows.
       - shell: powershell
         run: ./scripts/check.ps1
+
+  workflow-security:
+    name: Workflow security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Each release of this action brings its own newest zizmor, so the checks only change when Dependabot updates it.
+      - uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
+        with:
+          inputs: .github
+          strict-collection: true   # fail if a file can't be read, instead of skipping it
+          online-audits: false      # depends only on the files here
+          advanced-security: false  # show the findings in this job, and don't ask for write access
