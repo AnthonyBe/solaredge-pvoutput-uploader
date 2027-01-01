@@ -7,6 +7,9 @@ updates:
       day: monday
       time: "06:00"
       timezone: Australia/Sydney
+    # Give a bad release time to be found before it is offered.
+    cooldown:
+      default-days: 7
     groups:
       nuget:
         patterns: ["*"]
@@ -26,6 +29,9 @@ updates:
       day: monday
       time: "06:00"
       timezone: Australia/Sydney
+    # Give a bad release time to be found before it is offered.
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
